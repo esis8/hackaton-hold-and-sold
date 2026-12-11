@@ -33,8 +33,18 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Frontend ---
+build-frontend:
+    @just -f frontend/Justfile build
+
+test-frontend: build-on-chain build-off-chain
+    @just -f frontend/Justfile test
+
+frontend:
+    @just -f frontend/Justfile preprod
+
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain
+build: build-on-chain build-off-chain build-frontend
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
@@ -47,5 +57,6 @@ clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
     just -f devnet/Justfile clean
+    just -f frontend/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'
