@@ -32,7 +32,7 @@ Usá Node 22.12 o posterior con Aiken y `just`. Cargá la configuración públic
 just frontend
 ```
 
-La receta compila el blueprint y el paquete off-chain, instala las dependencias fijadas y sirve la aplicación en [http://127.0.0.1:4173](http://127.0.0.1:4173). El proceso local usa `DEMETER_API_KEY` para consultas y evaluación en `/api/cardano/preprod`. Seleccioná Preprod en la extensión CIP-30. Las wallets de prueba firman y envían. Para compartir enlaces entre dos equipos, ambos deben abrir el mismo checkout desde esa dirección de loopback.
+La receta compila el blueprint y el paquete off-chain, instala las dependencias fijadas y sirve la aplicación en [http://127.0.0.1:4173](http://127.0.0.1:4173). El proceso local autentica las consultas a Preprod desde `/api/cardano/preprod` con `DEMETER_API_KEY`. MeshJS evalúa habitualmente los scripts de forma local con Scalus y obtiene los parámetros de protocolo y modelos de costo mediante el proveedor. Seleccioná Preprod en la extensión CIP-30. Las wallets de prueba firman y envían. Para compartir enlaces entre dos equipos, ambos deben abrir el mismo checkout desde esa dirección de loopback.
 
 La pantalla necesita la política, el token y la dirección de Settings de Preprod. Configuralos con `PREPROD_SETTINGS_POLICY_ID`, `PREPROD_SETTINGS_TOKEN_NAME` y `PREPROD_SETTINGS_ADDRESS`. Los valores públicos corresponden a la instancia del despliegue que se va a usar.
 
