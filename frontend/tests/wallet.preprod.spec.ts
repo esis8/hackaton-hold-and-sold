@@ -1,9 +1,12 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { holdAndSoldFixtureV1 } from "hold-and-sold-off-chain/fixture";
 import { blake2b } from "@noble/hashes/blake2b";
 import { encode } from "cborg";
-import { mConStr0, mConStr1, pubKeyAddress, scriptAddress, serializeAddressObj, serializeData } from "@meshsdk/core";
+import {
+  core, DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST,
+  mConStr0, mConStr1, pubKeyAddress, resolveTxHash, scriptAddress, serializeAddressObj, serializeData,
+} from "@meshsdk/core";
 
 const policyId = "55".repeat(28);
 const settingsAddress = serializeAddressObj(scriptAddress(policyId), 0);
@@ -31,17 +34,28 @@ async function indexer(page: Page, status = 200, magic = 1) {
   });
 }
 
-async function injectWallet(page: Page, options: { magic?: number; reject?: boolean; networkId?: number; cip142?: boolean; funded?: boolean } = {}) {
+type WalletOptions = {
+  magic?: number;
+  reject?: boolean;
+  networkId?: number;
+  cip142?: boolean;
+  funded?: boolean;
+  submit?: (tx: string) => void;
+};
+
+async function injectWallet(page: Page, options: WalletOptions = {}) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const keyBytes = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   const hash = Buffer.from(blake2b(keyBytes, { dkLen: 28 })).toString("hex");
   const addressHex = "60" + hash;
   const address = serializeAddressObj(pubKeyAddress(hash), 0);
   const utxoHash = "b1".repeat(32);
-  const cbor = Buffer.from(encode([
-    [Buffer.from(utxoHash, "hex"), 0],
-    [Buffer.from(addressHex, "hex"), 50_000_000],
+  const encodeUtxo = (index: number, amount: number) => Buffer.from(encode([
+    [Buffer.from(utxoHash, "hex"), index],
+    [Buffer.from(addressHex, "hex"), amount],
   ])).toString("hex");
+  const utxos = options.funded ? [encodeUtxo(0, 50_000_000)] : [];
+  if (options.submit) utxos.push(encodeUtxo(1, 5_000_000));
   if (options.funded) {
     await page.route("**/api/cardano/preprod/addresses/" + address + "/utxos?*", (route) => route.fulfill({ json: [{
       tx_hash: utxoHash, output_index: 0, address, amount: [{ unit: "lovelace", quantity: "50000000" }],
@@ -58,13 +72,32 @@ async function injectWallet(page: Page, options: { magic?: number; reject?: bool
       key: Buffer.from(encode(key)).toString("hex"),
     };
   });
-  await page.addInitScript(({ addressHex, options, cbor }) => {
+  const { submit, ...browserOptions } = options;
+  if (submit) {
+    await page.exposeFunction("testSignTx", (tx: string) => {
+      const hash = Buffer.from(resolveTxHash(tx), "hex");
+      return Buffer.from(encode(new Map([[0, [[keyBytes, sign(null, hash, privateKey)]]]]))).toString("hex");
+    });
+    await page.exposeFunction("testSubmitTx", (tx: string) => {
+      const [witness] = core.deserializeTx(tx).witnessSet().vkeys()?.values() ?? [];
+      if (!witness || witness.vkey() !== keyBytes.toString("hex") ||
+        !verify(null, Buffer.from(resolveTxHash(tx), "hex"), publicKey, Buffer.from(witness.signature(), "hex"))) {
+        throw new Error("No se preservó la firma de la wallet en la transacción");
+      }
+      submit(tx);
+    });
+  }
+  await page.addInitScript(({ addressHex, options, utxos }) => {
     const local = window as unknown as {
       cardano: unknown;
       changeAccount: boolean;
+      rejectTransaction: boolean;
+      testSignTx(tx: string): Promise<string>;
+      testSubmitTx(tx: string): Promise<void>;
       testSignOffer(hex: string, payload: string): Promise<unknown>;
     };
     local.changeAccount = false;
+    local.rejectTransaction = true;
     local.cardano = {
       test: {
         name: "Wallet CIP-30 de prueba",
@@ -73,7 +106,15 @@ async function injectWallet(page: Page, options: { magic?: number; reject?: bool
         enable: async () => ({
           getNetworkId: async () => options.networkId ?? 0,
           getChangeAddress: async () => local.changeAccount ? "60" + "34".repeat(28) : addressHex,
-          getUtxos: async () => options.funded ? [cbor] : [],
+          getUtxos: async () => utxos,
+          signTx: async (tx: string) => {
+            if (local.rejectTransaction) throw { code: 2 };
+            return local.testSignTx(tx);
+          },
+          submitTx: async (tx: string) => {
+            await local.testSubmitTx(tx);
+            throw { code: 2 };
+          },
           cip142: options.cip142 === false ? undefined : { getNetworkMagic: async () => options.magic ?? 1 },
           signData: async (hex: string, payload: string) => {
             if (options.reject) throw { code: 3 };
@@ -82,7 +123,7 @@ async function injectWallet(page: Page, options: { magic?: number; reject?: bool
         }),
       },
     };
-  }, { addressHex, options, cbor });
+  }, { addressHex, options: browserOptions, utxos });
   return address;
 }
 
@@ -187,4 +228,79 @@ test("el proxy local rechaza orígenes externos, envío y rutas arbitrarias", as
   expect((await request.post(prefix + "/tx/submit", { data: "synthetic" })).status()).toBe(404);
   expect((await request.get(prefix + "/blocks/latest?origin=other")).status()).toBe(400);
   expect((await request.get(prefix + "/genesis")).status()).toBe(503);
+});
+
+
+test("construye y firma una reserva, y reconcilia un envío ambiguo tras recargar sin reenviarlo", async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  await indexer(page);
+  await injectWallet(page);
+  await page.goto("/");
+  await connect(page);
+  await completeDraft(page);
+  const link = await page.getByLabel("Enlace de la oferta firmada").inputValue();
+
+  const profile = await browser.newContext();
+  const buyer = await profile.newPage();
+  const submissions: string[] = [];
+  let indexed = false;
+  await indexer(buyer);
+  await injectWallet(buyer, { funded: true, submit: (tx) => submissions.push(tx) });
+  await buyer.route("**/api/cardano/preprod/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.slice("/api/cardano/preprod/".length);
+    if (path === "epochs/latest/parameters") {
+      return route.fulfill({ json: { cost_models_raw: {
+        PlutusV1: DEFAULT_V1_COST_MODEL_LIST,
+        PlutusV2: DEFAULT_V2_COST_MODEL_LIST,
+        PlutusV3: DEFAULT_V3_COST_MODEL_LIST,
+      } } });
+    }
+    const submitted = submissions[0];
+    if (indexed && submitted) {
+      const hash = resolveTxHash(submitted);
+      const outputs = core.getTransactionOutputs(submitted).map(({ input, output }) => ({
+        tx_hash: input.txHash, output_index: input.outputIndex, address: output.address,
+        amount: output.amount, inline_datum: output.plutusData, data_hash: output.dataHash,
+      }));
+      if (path === "txs/" + hash) {
+        return route.fulfill({ json: { hash, block: "dc".repeat(32), valid_contract: true } });
+      }
+      if (path === "txs/" + hash + "/utxos") return route.fulfill({ json: { outputs } });
+      const live = outputs.find(({ address, amount }) => address.startsWith("addr_test1w") &&
+        amount.some(({ unit }) => path === "addresses/" + address + "/utxos/" + unit));
+      if (live) return route.fulfill({ json: [live] });
+    }
+    return route.fallback();
+  });
+  try {
+    await buyer.goto(link);
+    await connect(buyer);
+    await buyer.getByRole("button", { name: "Preparar reserva" }).click();
+    await buyer.getByRole("button", { name: "Firmar para reservar" }).click();
+    await expect(buyer.getByRole("alert")).toContainText("firma de la transacción fue rechazada");
+    expect(submissions).toHaveLength(0);
+
+    await buyer.evaluate(() => { (window as unknown as { rejectTransaction: boolean }).rejectTransaction = false; });
+    await buyer.getByRole("button", { name: "Preparar reserva" }).click();
+    await buyer.getByRole("button", { name: "Firmar para reservar" }).click();
+    await expect(buyer.getByText("Envío ambiguo", { exact: true })).toBeVisible();
+    await expect(buyer.getByText(/proveedor aún no confirmó la transacción/i)).toBeVisible();
+    expect(submissions).toHaveLength(1);
+    const redeemers = core.deserializeTx(submissions[0]).witnessSet().redeemers()?.values() ?? [];
+    expect(redeemers).toHaveLength(1);
+    expect(redeemers[0].exUnits().mem()).toBeGreaterThan(0n);
+    expect(redeemers[0].exUnits().steps()).toBeGreaterThan(0n);
+
+    await buyer.reload();
+    await expect(buyer.getByText("Envío ambiguo", { exact: true })).toBeVisible();
+    indexed = true;
+    await buyer.getByRole("button", { name: "Actualizar confirmación" }).click();
+    await expect(buyer.getByText("Reserva confirmada", { exact: true })).toBeVisible();
+    expect(submissions).toHaveLength(1);
+
+    const receipt = await buyer.getByLabel("Enlace del comprobante verificado").inputValue();
+    expect(receipt).toContain(resolveTxHash(submissions[0]));
+  } finally {
+    await profile.close();
+  }
 });
