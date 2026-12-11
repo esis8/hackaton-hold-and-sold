@@ -1,7 +1,7 @@
 {
   "name": "hold-and-sold-off-chain",
-  "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for hold-and-sold — importable as a library",
+  "version": "1.0.0",
+  "description": "Unsigned Cardano testnet builders and signed offers for Hold & Sold",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -9,11 +9,16 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "browser": "./dist/browser.js",
       "import": "./dist/index.js"
     },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
+    },
+    "./fixture": {
+      "types": "./dist/fixture-v1.d.ts",
+      "import": "./dist/fixture-v1.js"
     }
   },
   "files": [
@@ -25,23 +30,26 @@
   "scripts": {
     "bundle-blueprint": "node scripts/bundle-blueprint.mjs",
     "prebuild": "npm run bundle-blueprint",
-    "build": "tsc",
+    "build": "tsx scripts/build.ts",
     "pretypecheck": "npm run bundle-blueprint",
     "typecheck": "tsc --noEmit",
-    "prestart": "npm run bundle-blueprint",
-    "start": "tsx src/cli.ts",
     "pretest": "npm run bundle-blueprint",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run"
   },
   "dependencies": {
     "@contracts-library/meshjs": "0.2.0",
     "@meshsdk/core": "2.0.1",
+    "@noble/hashes": "1.8.2",
+    "cborg": "4.5.8",
     "dotenv": "^16.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "esbuild": "0.21.5",
+    "node-stdlib-browser": "1.3.1",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
     "vitest": "^2.0.0"
-  }
+  },
+  "browser": "./dist/browser.js"
 }
