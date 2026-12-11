@@ -1,0 +1,21 @@
+_install:
+    npm ci --no-fund --no-audit
+
+build: _install
+    npm run typecheck
+    npm run build
+
+test: _install
+    npm test
+
+clean:
+    rm -rf node_modules dist test-results playwright-report
+
+preprod:
+    just -f ../Justfile build-on-chain
+    just -f ../Justfile build-off-chain
+    npm ci --no-fund --no-audit
+    npm run preprod
+
+fixture: _install
+    npm run fixture
