@@ -22,10 +22,10 @@ function datumFor(item: typeof fixture.reservations[number]): ReservationDatum {
 export function fixtureQuote(action: Action, offer?: SignedOffer, reservation?: ReservationQuery): Quote {
   const item = fixture.reservations.find((entry) =>
     entry.offerId === offer?.offerId || entry.receipt.ref === reservation?.ref);
-  if (!item) throw new ProtocolError("invalid_reservation", "Este comprobante no pertenece a la simulación.");
+  if (!item) throw new ProtocolError("invalid_reservation", "This receipt does not belong to the simulation.");
   if (action === "release" && reservation?.state !== "reserved" ||
     action === "refund" && reservation?.state !== "refundable") {
-    throw new ProtocolError("invalid_validity", "La simulación no permite esa acción para este estado.");
+    throw new ProtocolError("invalid_validity", "This action is unavailable in the current simulation state.");
   }
   return {
     action,
@@ -51,7 +51,7 @@ export async function fixtureConfirmation(hash: string): Promise<Confirmation> {
 export async function fixtureReservation(receipt: Receipt, expectedOfferId?: string): Promise<ReservationQuery> {
   const item = fixture.reservations.find((entry) => entry.receipt.ref === receipt.ref);
   if (!item) return { ref: receipt.ref, state: "unknown" };
-  if (expectedOfferId && expectedOfferId !== item.offerId) throw new ProtocolError("invalid_reservation", "La reserva no corresponde a la oferta.");
+  if (expectedOfferId && expectedOfferId !== item.offerId) throw new ProtocolError("invalid_reservation", "The reservation does not match the offer.");
   const datum = datumFor(item);
   if (receipt.closingTxHash) {
     if (receipt.closingTxHash !== item.receipt.closingTxHash) return { ref: receipt.ref, datum, state: "spent_unknown" };

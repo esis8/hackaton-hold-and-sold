@@ -5,7 +5,8 @@ import {
   type PayerSnapshotInput, type TxPart, type UTxO,
 } from "@meshsdk/core";
 import { bundledBlueprint, findValidator } from "./blueprint.js";
-import { paymentAddress, verifySignedOffer } from "./offer.js";
+import { readHistory, type OfferStatus, type WalletReservation } from "./history.js";
+import { paymentAddress, verifySignedOffer, type SignedOffer } from "./offer.js";
 import {
   decodeReservationDatum, markerName, mintMarkerRedeemer, reservationDatum, taggedPayout,
   type ReservationDatum,
@@ -91,7 +92,7 @@ function notFound(error: unknown): boolean {
 
 function validWindow(from: number, until: number) {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || from >= until) {
-    throw new ProtocolError("invalid_validity", "La ventana de confirmación ya cerró");
+    throw new ProtocolError("invalid_validity", "The confirmation window has closed.");
   }
   return validity({ from, until });
 }
@@ -109,31 +110,67 @@ export class HoldAndSold {
   constructor(private readonly deployment: Deployment) {
     const clock = networkConfig(deployment.clock);
     if (clock.networkId !== 0 || (deployment.network === "preprod" ? clock.magic !== 1 : clock.magic !== 42)) {
-      throw new ProtocolError("wrong_network", "La configuración de red no coincide con el perfil solicitado");
+      throw new ProtocolError("wrong_network", "The network configuration does not match the requested profile.");
     }
     checkSettingsReference(deployment.settings);
-    if (!bundledBlueprint) throw new ProtocolError("invalid_reservation", "Se requiere compilar el blueprint");
+    if (!bundledBlueprint) throw new ProtocolError("invalid_reservation", "Build the blueprint first.");
     const parameters = [deployment.settings.policyId, deployment.settings.tokenName];
     const mintCode = applyParamsToScript(findValidator(bundledBlueprint, "hold_and_sold.mint"), parameters);
     const spendCode = applyParamsToScript(findValidator(bundledBlueprint, "hold_and_sold.spend"), parameters);
     this.policyId = resolveScriptHash(mintCode, LANGUAGE);
     if (this.policyId !== resolveScriptHash(spendCode, LANGUAGE)) {
-      throw new ProtocolError("invalid_reservation", "El blueprint publica scripts de acuñación y gasto con identidades distintas");
+      throw new ProtocolError("invalid_reservation", "The blueprint contains mismatched minting and spending script hashes.");
     }
     this.script = { code: mintCode, version: LANGUAGE };
     this.builder = new TxBuilder({ network: deployment.clock, provider: deployment.provider });
     this.address = this.builder.scriptAddress(this.script);
   }
 
+  private history(include: (datum: ReservationDatum) => boolean, signal?: AbortSignal) {
+    return readHistory(
+      { address: this.address, policyId: this.policyId, provider: this.deployment.provider },
+      include, (ref, datum, outputs) => this.identifyPayout(ref, datum, outputs), signal,
+    );
+  }
+
+  /** Resolve both spent and unspent outputs without sending wallet addresses to the indexer. */
+  async listWalletReservations(addresses: string | readonly string[], signal?: AbortSignal): Promise<WalletReservation[]> {
+    const keys = new Set((typeof addresses === "string" ? [addresses] : addresses)
+      .map(address => paymentAddress(address).pubKeyHash));
+    if (!keys.size) throw new ProtocolError("unauthorized", "Connect a test wallet to see its reservations.");
+    const matches = (address: string) => keys.has(paymentAddress(address).pubKeyHash);
+    const { entries } = await this.history(datum => matches(datum.buyer) || matches(datum.seller), signal);
+    return entries.map(entry => ({
+      ...entry,
+      role: matches(entry.datum.buyer) ? (matches(entry.datum.seller) ? "both" : "buyer") : "seller",
+    }));
+  }
+
+  /** Return only availability for a verified listing, never another wallet's receipt. */
+  async queryOfferStatus(offer: SignedOffer, signal?: AbortSignal): Promise<OfferStatus> {
+    const { terms, offerId } = offer;
+    if (terms.network !== this.deployment.network || terms.settingsPolicyId !== this.deployment.settings.policyId) {
+      throw new ProtocolError("wrong_network", "The offer belongs to a different deployment.");
+    }
+    const { entries, now } = await this.history(datum =>
+      datum.offerId === offerId && datum.seller === terms.sellerAddress &&
+      datum.principalLovelace === terms.principalLovelace && datum.feeLovelace === terms.feeLovelace &&
+      datum.platformKeyHash === terms.platformKeyHash, signal);
+    if (entries.some(item => item.state === "released")) return "sold";
+    if (entries.some(item => item.state === "reserved" || item.state === "refundable")) return "reserved";
+    if (entries.some(item => item.state !== "refunded")) return "unknown";
+    return now >= terms.expiresAtMs ? "expired" : "available";
+  }
+
   async buildReserve(fragment: string, payer: PayerSnapshotInput): Promise<UnsignedReservationTx> {
     const { settings, provider, network } = this.deployment;
     const offer = await verifySignedOffer(fragment, { network, settingsPolicyId: settings.policyId });
     const now = await indexedTime(provider);
-    if (now >= offer.terms.expiresAtMs) throw new ProtocolError("offer_expired", "La oferta venció");
+    if (now >= offer.terms.expiresAtMs) throw new ProtocolError("offer_expired", "This offer has expired.");
     const active = await readReservationSettings(provider, settings);
     if (active.terms.feeLovelace !== offer.terms.feeLovelace ||
       active.terms.platformKeyHash !== offer.terms.platformKeyHash) {
-      throw new ProtocolError("terms_changed", "La comisión o su destinatario cambiaron");
+      throw new ProtocolError("terms_changed", "The fee or its recipient has changed.");
     }
     const snapshot = await this.builder.readPayer(payer);
     const buyer = snapshot.changeAddress;
@@ -142,11 +179,11 @@ export class HoldAndSold {
         const difference = (right.value[oneAda] ?? 0n) - (left.value[oneAda] ?? 0n);
         return Math.sign(Number(difference));
       })[0];
-    if (!seed) throw new ProtocolError("insufficient_funds", "La wallet no tiene un UTxO de la credencial compradora");
+    if (!seed) throw new ProtocolError("insufficient_funds", "The wallet has no UTxO for the buyer’s payment credential.");
     const seedRef = { txHash: seed.txHash, outputIndex: seed.outputIndex };
     const { slotLength } = networkConfig(this.deployment.clock).slotConfig;
     const deadlineMs = now + Math.ceil(offer.terms.reserveDurationMs / slotLength) * slotLength;
-    if (!Number.isSafeInteger(deadlineMs)) throw new ProtocolError("invalid_validity", "Plazo fuera de rango");
+    if (!Number.isSafeInteger(deadlineMs)) throw new ProtocolError("invalid_validity", "Deadline out of range.");
     const datum: ReservationDatum = {
       ...active.terms, offerId: offer.offerId, seedRef, buyer, seller: offer.terms.sellerAddress,
       principalLovelace: offer.terms.principalLovelace, deadlineMs,
@@ -166,7 +203,7 @@ export class HoldAndSold {
     ], snapshot);
     const locked = built.outputs.find(({ label }) => label === "reservation");
     if (!locked || locked.value[oneAda] !== datum.principalLovelace) {
-      throw new ProtocolError("invalid_reservation", "El principal de la salida no coincide con lo acordado");
+      throw new ProtocolError("invalid_reservation", "The output amount does not match the agreed price.");
     }
     return txResult(built, formatReservationRef(locked), datum);
   }
@@ -180,7 +217,7 @@ export class HoldAndSold {
   }
 
   async queryConfirmation(txHash: string): Promise<Confirmation> {
-    if (!hashPattern.test(txHash)) throw new ProtocolError("invalid_reservation", "Hash de transacción inválido");
+    if (!hashPattern.test(txHash)) throw new ProtocolError("invalid_reservation", "Invalid transaction hash");
     try {
       const tx = await this.deployment.provider.get("txs/" + txHash);
       if (tx?.valid_contract === false) return { state: "unknown" };
@@ -203,11 +240,11 @@ export class HoldAndSold {
 
   async queryReservation(receipt: Receipt, expectedOfferId?: string): Promise<ReservationQuery> {
     if (receipt.version !== 1 || receipt.network !== this.deployment.network) {
-      throw new ProtocolError("wrong_network", "El comprobante corresponde a otra red");
+      throw new ProtocolError("wrong_network", "This receipt belongs to a different network.");
     }
     const ref = parseReservationRef(receipt.ref);
     if (receipt.closingTxHash && !hashPattern.test(receipt.closingTxHash)) {
-      throw new ProtocolError("invalid_reservation", "Hash de cierre inválido");
+      throw new ProtocolError("invalid_reservation", "Invalid closing transaction hash");
     }
     const result = { ref: receipt.ref };
     try {
@@ -215,7 +252,7 @@ export class HoldAndSold {
       if (!located) return { ...result, state: "unknown" };
       const { datum, unit } = located;
       if (expectedOfferId && datum.offerId !== expectedOfferId) {
-        throw new ProtocolError("invalid_reservation", "La reserva no corresponde a la oferta");
+        throw new ProtocolError("invalid_reservation", "The reservation does not match the offer.");
       }
       if (await this.isLive(ref, unit)) {
         const now = await indexedTime(this.deployment.provider);
@@ -225,6 +262,12 @@ export class HoldAndSold {
       if (closingTxHash) {
         const state = await this.verifyClose(ref, datum, closingTxHash);
         if (state) return { ...result, datum, state, closingTxHash };
+      }
+      // The spending transaction can appear before consumed_by_tx is populated.
+      if (!closingTxHash && this.deployment.network === "preprod") {
+        const { entries } = await this.history(item => item.offerId === datum.offerId);
+        const resolved = entries.find(item => item.ref === receipt.ref);
+        if (resolved?.closingTxHash) return resolved;
       }
       return { ...result, datum, state: "spent_unknown" };
     } catch (error) {
@@ -238,17 +281,17 @@ export class HoldAndSold {
   ): Promise<UnsignedReservationTx> {
     const ref = parseReservationRef(refText);
     const located = await this.findReservation(ref);
-    if (!located) throw new ProtocolError("invalid_reservation", "La reserva no está confirmada");
+    if (!located) throw new ProtocolError("invalid_reservation", "The reservation is not confirmed.");
     const { utxo, datum, unit } = located;
-    if (!await this.isLive(ref, unit)) throw new ProtocolError("already_spent", "La reserva ya fue consumida");
+    if (!await this.isLive(ref, unit)) throw new ProtocolError("already_spent", "The reservation output has already been spent.");
     const snapshot = await this.builder.readPayer(payer);
     if (!samePaymentKey(snapshot.changeAddress, datum.buyer)) {
-      throw new ProtocolError("unauthorized", "Solo la wallet compradora puede cerrar esta reserva");
+      throw new ProtocolError("unauthorized", "Only the buyer’s wallet can close this reservation.");
     }
     const now = await indexedTime(this.deployment.provider);
     const release = ending === "released";
     if (release ? now >= datum.deadlineMs : now < datum.deadlineMs) {
-      throw new ProtocolError("invalid_validity", release ? "La reserva venció" : "La reserva todavía no venció");
+      throw new ProtocolError("invalid_validity", release ? "This reservation has expired." : "This reservation has not expired yet.");
     }
     const payments = this.payouts(datum, ending);
     const built = await this.build([
@@ -265,7 +308,7 @@ export class HoldAndSold {
     ], snapshot);
     if (payments.some((payment) => !built.outputs.some((part) =>
       part.label === "payout-" + payment.role && part.value[oneAda] === payment.lovelace))) {
-      throw new ProtocolError("invalid_reservation", "Los importes de cierre no coinciden con la reserva");
+      throw new ProtocolError("invalid_reservation", "The settlement amounts do not match the reservation.");
     }
     return txResult(built, refText, datum);
   }
@@ -283,9 +326,9 @@ export class HoldAndSold {
       return await this.builder.build(parts, { payer });
     } catch (error) {
       const code = (error as { code?: string } | null)?.code ?? "";
-      if (/COLLATERAL/.test(code)) throw new ProtocolError("insufficient_collateral", "No hay colateral suficiente", { cause: error });
-      if (/INSUFFICIENT_FUNDS|BALANCE/.test(code)) throw new ProtocolError("insufficient_funds", "Fondos insuficientes para la operación", { cause: error });
-      if (/VALIDITY|VALID_FROM|EXPIRED/.test(code)) throw new ProtocolError("invalid_validity", "Ventana de confirmación inválida", { cause: error });
+      if (/COLLATERAL/.test(code)) throw new ProtocolError("insufficient_collateral", "Insufficient collateral.", { cause: error });
+      if (/INSUFFICIENT_FUNDS|BALANCE/.test(code)) throw new ProtocolError("insufficient_funds", "Insufficient funds for this transaction.", { cause: error });
+      if (/VALIDITY|VALID_FROM|EXPIRED/.test(code)) throw new ProtocolError("invalid_validity", "Invalid confirmation window.", { cause: error });
       throw error;
     }
   }
@@ -297,17 +340,17 @@ export class HoldAndSold {
       outputs = await provider.fetchUTxOs(ref.txHash, ref.outputIndex);
     } catch (error) {
       if (notFound(error)) return undefined;
-      throw providerError("No se pudo verificar el UTxO", error);
+      throw providerError("Could not verify the UTxO", error);
     }
     const utxo = outputs.find((item) => equalsRef(item, ref));
     if (!utxo) return undefined;
     if (utxo.output.address !== this.address || !utxo.output.plutusData) {
-      throw new ProtocolError("invalid_reservation", "La salida no pertenece al validador de reservas");
+      throw new ProtocolError("invalid_reservation", "This output does not belong to the reservation validator.");
     }
     const datum = decodeReservationDatum(utxo.output.plutusData);
     const unit = this.policyId + markerName(datum.seedRef);
     if (utxo.output.amount.length !== 2 || !amountMatches(utxo, unit, 1n) || !amountMatches(utxo, oneAda, datum.principalLovelace)) {
-      throw new ProtocolError("invalid_reservation", "Marcador o principal de la reserva inválido");
+      throw new ProtocolError("invalid_reservation", "Invalid reservation marker or amount.");
     }
     return { utxo, datum, unit };
   }
@@ -317,7 +360,7 @@ export class HoldAndSold {
       return (await this.deployment.provider.fetchAddressUTxOs(this.address, unit)).some((utxo) => equalsRef(utxo, ref));
     } catch (error) {
       if (notFound(error)) return false;
-      throw providerError("No se pudo verificar si la reserva sigue disponible", error);
+      throw providerError("Could not verify whether the reservation is still available.", error);
     }
   }
 
@@ -338,6 +381,10 @@ export class HoldAndSold {
       input.tx_hash === ref.txHash && input.output_index === ref.outputIndex && !input.collateral && !input.reference);
     if (!consumed) return undefined;
     const outputs = await this.deployment.provider.fetchUTxOs(close);
+    return this.identifyPayout(ref, datum, outputs);
+  }
+
+  private identifyPayout(ref: ReservationRef, datum: ReservationDatum, outputs: UTxO[]) {
     return (["released", "refunded"] as const).find((ending) => this.payouts(datum, ending).every((payment) =>
       outputs.some((utxo) => utxo.output.address === payment.address && utxo.output.amount.length === 1 &&
         amountMatches(utxo, oneAda, payment.lovelace) &&

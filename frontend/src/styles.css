@@ -27,7 +27,8 @@ nav a[aria-current="page"] { color: var(--accent-ink); }
 nav a[aria-current="page"]::after { content: ""; position: absolute; bottom: 0; width: 100%; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent); }
 .top-actions { display: flex; align-items: center; margin-left: auto; gap: 12px; }
 .network { display: inline-flex; gap: 7px; align-items: center; color: #4c4164; padding: 6px 10px; border: 1px solid #e4ddef; border-radius: 99px; font-weight: 800; font-size: 12px; white-space: nowrap; }
-.network i { background: #7459dc; width: 7px; height: 7px; border-radius: 50%; }
+.network i { background: #767881; width: 7px; height: 7px; border-radius: 50%; }
+.connected .network i { background: #168551; }
 .network.demo i { background: #be6509; }
 .shell { max-width: 1120px; width: calc(100% - 48px); margin: 0 auto; padding-top: 58px; min-height: calc(100vh - 74px); display: flex; flex-direction: column; }
 .intro { max-width: 740px; margin-bottom: 32px; }
@@ -60,7 +61,10 @@ button:hover:not(:disabled),.button:hover { background: var(--accent-ink); }
 button:disabled { opacity: .62; cursor: wait; }
 .secondary { color: var(--accent-ink); background: #f0ebff; border-color: #dcd1ff; }
 .secondary:hover:not(:disabled) { color: #231451; background: #e6deff; }
-.wallet-button { font-size: 13px; white-space: nowrap; }
+.wallet-button { color: #50535c; background: #f3f4f6; border-color: #d4d6dc; font-size: 13px; white-space: nowrap; }
+.wallet-button:hover:not(:disabled) { background: #e5e7eb; }
+.connected .wallet-button { color: #125c3b; background: #e0f6e9; border-color: #96d6b4; }
+.connected .wallet-button:hover:not(:disabled) { background: #cbefdc; }
 .quiet, .text-link { color: var(--accent-ink); background: transparent; padding: 0; min-height: auto; text-decoration: underline; text-underline-offset: 3px; font-weight: 800; }
 .quiet:hover:not(:disabled), .text-link:hover:not(:disabled) { color: #6945dd; background: transparent; }
 .muted, small { color: var(--muted); }
@@ -76,6 +80,20 @@ code { display: block; color: #46366b; background: #f1ecfa; border-radius: 6px; 
 .inline-control { display: flex; gap: 8px; align-items: stretch; }
 .inline-control button { white-space: nowrap; }
 .lookup { margin-bottom: 22px; }
+.lookup .alert { margin-bottom: 0; }
+.wallet-history h3 { margin: 8px 0 10px; font-size: 17px; }
+.wallet-history h3 span { margin-left: 6px; color: var(--accent-ink); }
+.wallet-history ul { padding: 0; margin: 0; list-style: none; }
+.receipt-back { margin-bottom: 18px; }
+.public-state { max-width: 600px; }
+.public-state h1 { font-size: clamp(26px, 5vw, 44px); }
+.reservation-item img, .item-placeholder { width: 68px; height: 58px; border-radius: 10px; object-fit: cover; background: #eee9ff; }
+.item-placeholder { display: grid; place-items: center; color: var(--accent-ink); font-weight: 800; }
+.item-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item-amount { display: grid; gap: 4px; justify-items: end; }
+.item-summary small { margin-top: 3px; }
+.reservation-item { display: flex; align-items: center; gap: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.reservation-item + .reservation-item { margin-top: 14px; }
 .buttons, .heading-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .heading-row { justify-content: space-between; }
 .tag { display: inline-flex; padding: 5px 10px; border-radius: 5px; font-size: 12px; font-weight: 800; width: fit-content; }
@@ -108,6 +126,10 @@ footer { margin-top: auto; padding: 48px 0 22px; display: flex; justify-content:
   .columns, .columns.detail, .receipt-layout, .demo-grid { grid-template-columns: minmax(0, 1fr); }
   .panel { padding: 18px; }
   .summary { padding: 0; }
+  .reservation-item { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 10px; }
+  .reservation-item img, .item-placeholder { width: 52px; height: 52px; }
+  .item-amount { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+  .reservation-item button { grid-column: 1 / -1; }
   .pending { display: grid; }
   .pending button { justify-self: start; }
 }

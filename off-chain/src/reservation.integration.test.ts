@@ -95,7 +95,7 @@ function rejectSettingsReads(provider: YaciProvider, settingsAddress: string): I
     const settle = new HoldAndSold({ ...config, provider: rejectSettingsReads(provider, launch.settings.address) });
     const start = await indexedTime(provider);
     const common = {
-      network: "yaci", title: "Banco de madera", sellerAddress,
+      network: "yaci", title: "Wooden bench", sellerAddress,
       principalLovelace: 30_000_000n, expiresAtMs: start + 600_000,
       settingsPolicyId: launch.settings.policyId, imageSha256: imageHash(image),
     } as const;

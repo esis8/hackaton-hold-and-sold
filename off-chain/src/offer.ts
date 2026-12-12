@@ -43,7 +43,7 @@ function badOffer(message: string): never {
 }
 
 function badSignature(): never {
-  throw new ProtocolError("invalid_signature", "La firma no corresponde a la oferta");
+  throw new ProtocolError("invalid_signature", "The signature does not match the offer.");
 }
 
 export function bytesToHex(value: Uint8Array): string {
@@ -51,7 +51,7 @@ export function bytesToHex(value: Uint8Array): string {
 }
 
 function fromHex(value: string): Uint8Array<ArrayBuffer> {
-  if (!/^(?:[0-9a-f]{2})+$/.test(value)) badOffer("CBOR hex inválido");
+  if (!/^(?:[0-9a-f]{2})+$/.test(value)) badOffer("Invalid hexadecimal CBOR.");
   const bytes = new Uint8Array(value.length / 2);
   for (let index = 0; index < bytes.length; index += 1) {
     bytes[index] = Number.parseInt(value.slice(index * 2, index * 2 + 2), 16);
@@ -64,20 +64,20 @@ function base64url(value: Uint8Array): string {
 }
 
 function unbase64url(value: string): Uint8Array<ArrayBuffer> {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) badOffer("Base64url inválido");
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) badOffer("Invalid base64url encoding.");
   const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
-  if (base64url(bytes) !== value) badOffer("Base64url no canónico");
+  if (base64url(bytes) !== value) badOffer("Noncanonical base64url encoding.");
   return bytes;
 }
 
 /** Only testnet base and enterprise addresses with a payment key are supported. */
 export function paymentAddress(value: string) {
-  if (!/^addr_test1[0-9a-z]+$/.test(value)) badOffer("Se requiere una dirección de pago testnet");
+  if (!/^addr_test1[0-9a-z]+$/.test(value)) badOffer("A testnet payment address is required.");
   const { pubKeyHash, stakeCredentialHash, stakeScriptCredentialHash } = deserializeAddress(value);
   const stake = stakeCredentialHash || stakeScriptCredentialHash;
   const isStakeScript = Boolean(stakeScriptCredentialHash);
   if (!hash28.test(pubKeyHash) || serializeAddressObj(pubKeyAddress(pubKeyHash, stake, isStakeScript), 0) !== value) {
-    badOffer("Se requiere una dirección base o enterprise con clave de pago");
+    badOffer("A base or enterprise address with a payment key is required.");
   }
   const header = stake ? (isStakeScript ? "20" : "00") : "60";
   return { pubKeyHash, stake, isStakeScript, bytes: fromHex(header + pubKeyHash + (stake || "")) };
@@ -100,7 +100,7 @@ function validateTerms(terms: OfferTerms): void {
     !Number.isSafeInteger(terms.reserveDurationMs) || terms.reserveDurationMs <= 0 ||
     terms.feeLovelace <= 0n || terms.principalLovelace <= terms.feeLovelace ||
     !amountPattern.test(terms.principalLovelace.toString())
-  ) badOffer("Términos de oferta inválidos");
+  ) badOffer("Invalid offer terms.");
 }
 
 function canonical(terms: OfferTerms): Uint8Array<ArrayBuffer> {
@@ -125,35 +125,35 @@ export function imageHash(image: OfferImage): string {
   const webp = image.mime === "image/webp" &&
     bytesToHex(bytes.slice(0, 4)) === "52494646" && bytesToHex(bytes.slice(8, 12)) === "57454250" &&
     bytes.length >= 16 && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(4, true) === bytes.length - 8;
-  if (bytes.length > MAX_IMAGE || !(jpeg || webp)) badOffer("Miniatura JPEG o WebP inválida");
+  if (bytes.length > MAX_IMAGE || !(jpeg || webp)) badOffer("Invalid JPEG or WebP thumbnail.");
   return bytesToHex(sha256(bytes));
 }
 
 function readPayload(bytes: Uint8Array): OfferTerms {
   const fields: unknown = JSON.parse(utf8Text.decode(bytes));
   if (!Array.isArray(fields) || fields.length !== 13 || !fields.every((field) => typeof field === "string")) {
-    return badOffer("Esquema de oferta no reconocido");
+    return badOffer("Unrecognized offer schema.");
   }
   const [domain, version, network, title, sellerAddress, principal, nonce, expires, duration, settingsPolicyId, fee, platformKeyHash, imageSha256] = fields as string[];
   if (
     domain !== "hold-and-sold/offer" || version !== "1" || (network !== "preprod" && network !== "yaci") ||
     ![principal, expires, duration, fee].every((value) => amountPattern.test(value))
-  ) return badOffer("Versión o formato de oferta inválido");
+  ) return badOffer("Invalid offer version or format.");
   const terms = {
     network, title, sellerAddress, principalLovelace: BigInt(principal), nonce,
     expiresAtMs: Number(expires), reserveDurationMs: Number(duration),
     settingsPolicyId, feeLovelace: BigInt(fee), platformKeyHash, imageSha256,
   } satisfies OfferTerms;
-  if (!sameBytes(canonical(terms), bytes)) badOffer("Payload no canónico");
+  if (!sameBytes(canonical(terms), bytes)) badOffer("Noncanonical payload.");
   return terms;
 }
 
 export function encodeOfferFragment(signed: OfferSignature, image: OfferImage): string {
   imageHash(image);
-  if (signed.signature.length > 2 * MAX_FRAGMENT || signed.key.length > 1_024) badOffer("Firma demasiado larga");
+  if (signed.signature.length > 2 * MAX_FRAGMENT || signed.key.length > 1_024) badOffer("The signature is too long.");
   const body = JSON.stringify([image.mime, base64url(image.bytes), base64url(fromHex(signed.signature)), base64url(fromHex(signed.key))]);
   const fragment = "#hs1=" + base64url(utf8.encode(body));
-  if (fragment.length > MAX_FRAGMENT) badOffer("El enlace supera el límite");
+  if (fragment.length > MAX_FRAGMENT) badOffer("The link exceeds the size limit.");
   return fragment;
 }
 
@@ -162,13 +162,13 @@ export async function verifySignedOffer(
   expected: { network: TestNetwork; settingsPolicyId: string },
 ): Promise<SignedOffer> {
   try {
-    if (!fragment.startsWith("#hs1=") || fragment.length > MAX_FRAGMENT) badOffer("Fragmento de oferta inválido");
+    if (!fragment.startsWith("#hs1=") || fragment.length > MAX_FRAGMENT) badOffer("Invalid offer fragment.");
     const elements: unknown = JSON.parse(utf8Text.decode(unbase64url(fragment.slice(5))));
     if (!Array.isArray(elements) || elements.length !== 4 || !elements.every((value) => typeof value === "string")) {
-      return badOffer("Contenedor de oferta inválido");
+      return badOffer("Invalid offer envelope.");
     }
     const [mime, thumbnail, signature, coseKey] = elements as string[];
-    if (mime !== "image/jpeg" && mime !== "image/webp") badOffer("Tipo de miniatura inválido");
+    if (mime !== "image/jpeg" && mime !== "image/webp") badOffer("Invalid thumbnail type.");
     const image = { mime, bytes: unbase64url(thumbnail) } satisfies OfferImage;
     const serialized = unbase64url(signature);
     const sign1: unknown = decode(serialized[0] === 0xd2 ? serialized.slice(1) : serialized, strictCbor);
@@ -193,14 +193,14 @@ export async function verifySignedOffer(
     const signer = await globalThis.crypto.subtle.importKey("raw", Uint8Array.from(publicKey), "Ed25519", false, ["verify"]);
     const signBytes = Uint8Array.from(encode(["Signature1", protectedBytes, new Uint8Array(), payload]));
     if (!await globalThis.crypto.subtle.verify("Ed25519", signer, Uint8Array.from(signatureBytes), signBytes)) return badSignature();
-    if (terms.network !== expected.network) throw new ProtocolError("wrong_network", "La oferta corresponde a otra red");
+    if (terms.network !== expected.network) throw new ProtocolError("wrong_network", "This offer belongs to a different network.");
     if (terms.settingsPolicyId !== expected.settingsPolicyId) {
-      throw new ProtocolError("terms_changed", "La oferta pertenece a otra instancia de Settings");
+      throw new ProtocolError("terms_changed", "This offer belongs to a different Settings instance.");
     }
-    if (imageHash(image) !== terms.imageSha256) badOffer("La imagen no coincide con su hash firmado");
+    if (imageHash(image) !== terms.imageSha256) badOffer("The image does not match its signed hash.");
     return { terms, offerId: bytesToHex(sha256(payload)), image };
   } catch (error) {
     if (error instanceof ProtocolError) throw error;
-    throw new ProtocolError("invalid_offer", "Datos de oferta inválidos", { cause: error });
+    throw new ProtocolError("invalid_offer", "Invalid offer data.", { cause: error });
   }
 }

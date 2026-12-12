@@ -1,7 +1,7 @@
 import type { IFetcher, UTxO } from "@meshsdk/core";
 import { createPreprodProxyProvider, HoldAndSold, ProtocolError, readReservationSettings } from "hold-and-sold-off-chain";
 import type { ConnectedWallet } from "./wallet";
-import { getPayer } from "./wallet";
+import { checkIdentity, getPayer } from "./wallet";
 
 type IndexedOutput = {
   tx_hash: string; output_index: number; address: string;
@@ -9,7 +9,7 @@ type IndexedOutput = {
 };
 
 class IndexedHttpError extends Error {
-  constructor(readonly status: number) { super("El proveedor respondió con HTTP " + status); }
+  constructor(readonly status: number) { super("The provider returned HTTP " + status); }
 }
 
 function requestStatus(failure: unknown): number | undefined {
@@ -30,7 +30,7 @@ async function checked<T>(request: () => Promise<T>): Promise<T> {
     const status = requestStatus(failure);
     if (status === 404) throw new IndexedHttpError(status);
     if (status === 401 || status === 403 || status === 429 || (status !== undefined && status >= 500)) {
-      throw new ProtocolError("provider_unavailable", "El proveedor Preprod no está disponible. Volvé a consultar.", { cause: failure });
+      throw new ProtocolError("provider_unavailable", "The Preprod provider is unavailable. Try again.", { cause: failure });
     }
     throw failure;
   }
@@ -57,11 +57,11 @@ const provider: IFetcher = new Proxy(base, {
         let rows: IndexedOutput[];
         try {
           const data: unknown = await checked(() => target.get(route + "?count=100&page=" + page));
-          if (!Array.isArray(data)) throw new Error("Listado de salidas inválido");
+          if (!Array.isArray(data)) throw new Error("Invalid output list");
           rows = data as IndexedOutput[];
         } catch (error) {
           if (page === 1 && error instanceof IndexedHttpError) return [];
-          throw new ProtocolError("provider_unavailable", "No se pudo consultar las salidas activas de Preprod.", { cause: error });
+          throw new ProtocolError("provider_unavailable", "Could not fetch unspent outputs on Preprod.", { cause: error });
         }
         results.push(...rows.map((row): UTxO => ({
           input: { txHash: row.tx_hash, outputIndex: row.output_index },
@@ -83,38 +83,53 @@ export async function requirePreprod() {
     const genesis = await provider.get("genesis");
     magic = genesis?.network_magic ?? genesis?.networkMagic;
   } catch (error) {
-    throw new ProtocolError("provider_unavailable", "No se pudo verificar el proveedor Preprod. Revisá la conexión y la configuración local.", { cause: error });
+    throw new ProtocolError("provider_unavailable", "Could not verify the Preprod provider. Check your connection and local settings.", { cause: error });
   }
   if (magic !== 1 && magic !== "1") {
-    throw new ProtocolError("wrong_network", "El proveedor efectivo no acredita el magic 1 de Preprod.");
+    throw new ProtocolError("wrong_network", "The provider did not report the Preprod network magic of 1.");
   }
   verifiedAt = Date.now();
 }
 
-export async function preprodPayer(wallet: ConnectedWallet, confirmedSelection: boolean) {
+export async function checkWalletFunds(wallet: ConnectedWallet, confirmedSelection: boolean) {
   await requirePreprod();
   if (!wallet.api.cip142 && !confirmedSelection) {
-    throw new ProtocolError("wrong_network", "Confirmá que seleccionaste Preprod en la extensión.");
+    throw new ProtocolError("wrong_network", "Confirm that you selected Preprod in your wallet extension.");
   }
   const payer = await getPayer(wallet);
-  if (wallet.api.cip142) return payer;
   if (!payer.utxos.length) {
-    throw new ProtocolError("insufficient_funds", "Fondeá la wallet con tADA de Preprod para verificar la red.");
+    throw new ProtocolError("insufficient_funds", "Fund your wallet with Preprod tADA to verify the network.");
   }
   const addresses = new Set(payer.utxos.map(({ output }) => output.address));
   for (const address of addresses) {
     const indexed = await provider.fetchAddressUTxOs(address);
-    if (payer.utxos.some(({ input, output }) => output.address === address &&
+    const control = payer.utxos.find(({ input, output }) => output.address === address &&
       indexed.some((utxo) => utxo.output.address === address &&
-        utxo.input.txHash === input.txHash && utxo.input.outputIndex === input.outputIndex))) return payer;
+        utxo.input.txHash === input.txHash && utxo.input.outputIndex === input.outputIndex &&
+        utxo.output.amount.length === output.amount.length &&
+        output.amount.every(({ unit, quantity }) => utxo.output.amount.some((item) =>
+          item.unit === unit && item.quantity === quantity))));
+    if (control) {
+      await checkIdentity(wallet);
+      return { payer, control };
+    }
   }
-  throw new ProtocolError("wrong_network", "Los UTxOs de esta cuenta no se encontraron en Preprod. Revisá la red y el fondeo.");
+  throw new ProtocolError("wrong_network", "No matching UTxOs were found on Preprod. Check your network and balance.");
 }
 
-function settings() {
-  if (!__PREPROD_SETTINGS__.policyId || !__PREPROD_SETTINGS__.address) {
-    throw new ProtocolError("terms_changed", "Falta configurar la instancia de Settings de Preprod en el proceso local.");
+export async function preprodPayer(wallet: ConnectedWallet, confirmedSelection: boolean) {
+  return (await checkWalletFunds(wallet, confirmedSelection)).payer;
+}
+
+export class SettingsConfigurationError extends Error {
+  constructor() {
+    super("Preprod Settings is not configured. Set the policy ID, token name and address on the local server, then restart it. You can still connect your wallet.");
   }
+}
+
+export function settings() {
+  const { policyId, address, tokenName } = __PREPROD_SETTINGS__;
+  if (!policyId || !address || !tokenName) throw new SettingsConfigurationError();
   return __PREPROD_SETTINGS__;
 }
 
@@ -123,6 +138,15 @@ export async function chain() {
   const deployment = settings();
   await requirePreprod();
   return protocol ??= new HoldAndSold({ network: "preprod", clock: "preprod", settings: deployment, provider });
+}
+
+export async function walletReservations(wallet: ConnectedWallet, signal: AbortSignal) {
+  await checkIdentity(wallet);
+  const app = await chain();
+  const results = await app.listWalletReservations(wallet.addresses, signal);
+  signal.throwIfAborted();
+  await checkIdentity(wallet);
+  return results;
 }
 
 export async function currentTerms() {
@@ -136,10 +160,10 @@ export async function chainTime(): Promise<number> {
   try {
     const tip = await provider.get("blocks/latest");
     const ms = Number(tip?.time) * 1000;
-    if (!Number.isSafeInteger(ms) || ms <= 0) throw new Error("Bloque inválido");
+    if (!Number.isSafeInteger(ms) || ms <= 0) throw new Error("Invalid block");
     return ms;
   } catch (error) {
-    throw new ProtocolError("provider_unavailable", "No se pudo consultar el último bloque de Preprod.", { cause: error });
+    throw new ProtocolError("provider_unavailable", "Could not fetch the latest Preprod block.", { cause: error });
   }
 }
 

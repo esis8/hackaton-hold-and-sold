@@ -23,6 +23,6 @@ export function formatReservationRef(ref: ReservationRef): string {
 
 export function parseReservationRef(text: string): ReservationRef {
   const match = /^([0-9a-f]{64})#(0|[1-9][0-9]{0,4})$/.exec(text);
-  if (!match || Number(match[2]) > 65_535) throw new ProtocolError("invalid_reservation", "Referencia UTxO inválida");
+  if (!match || Number(match[2]) > 65_535) throw new ProtocolError("invalid_reservation", "Invalid UTxO reference");
   return { txHash: match[1], outputIndex: Number(match[2]) };
 }

@@ -13,7 +13,7 @@ const expected = { network: "yaci", settingsPolicyId: "11".repeat(28) } as const
 
 async function terms(): Promise<OfferTerms> {
   return {
-    ...expected, sellerAddress: await seller.getChangeAddress(), title: "Banco de madera",
+    ...expected, sellerAddress: await seller.getChangeAddress(), title: "Wooden bench",
     principalLovelace: 30_000_000n, feeLovelace: 2_000_000n, platformKeyHash: "22".repeat(28),
     expiresAtMs: 1_800_003_600_000, reserveDurationMs: 900_000, nonce: "aa".repeat(16), imageSha256: imageHash(image),
   };

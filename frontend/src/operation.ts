@@ -12,12 +12,14 @@ export type Pending = {
   offerId?: string;
   fee: string;
   submission: "ambiguous" | "sent";
+  account?: string;
 };
 
 const storageKey = "hold-and-sold/pending-v1";
 
-export function pendingFrom(quote: Quote, network: TestNetwork): Pending {
+export function pendingFrom(quote: Quote, network: TestNetwork, account?: string): Pending {
   return {
+    account,
     action: quote.action,
     receipt: {
       version: 1, network, ref: quote.reservationRef,

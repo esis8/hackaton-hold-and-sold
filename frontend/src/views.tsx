@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   encodeOfferFragment, imageHash, offerPayloadHex, ProtocolError,
-  type FeeTerms, type OfferImage, type OfferTerms, type Receipt, type ReservationQuery, type SignedOffer,
+  type FeeTerms, type OfferStatus, type OfferImage, type OfferTerms, type Receipt, type ReservationQuery, type SignedOffer,
 } from "hold-and-sold-off-chain";
-import { Alert, Facts, Row, Share, type WalletContext } from "./ui";
+import { rememberListing } from "./listingPreview";
+import { WalletReservations } from "./WalletReservations";
+import { Alert, Facts, PaymentAddresses, Row, Share, type WalletContext } from "./ui";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
 import { dateTime, readReceipt, receiptFragment, shareUrl, tada, toLovelace } from "./links";
-import { chainTime, currentTerms, indexedFee, preprodPayer } from "./preprod";
+import { chain, chainTime, currentTerms, indexedFee, preprodPayer, walletReservations } from "./preprod";
 import { fixture } from "./fixture";
 import { imageSource, thumbnail } from "./photo";
 import { humanError, statuses } from "./status";
-import { canClose, signOffer, type ConnectedWallet } from "./wallet";
+import { canClose, ownsAddress, signOffer, type ConnectedWallet } from "./wallet";
 
-const errorLink = "No se pudo abrir la publicación. Copiá el enlace completo o pedile al vendedor que lo vuelva a compartir.";
+const errorLink = "Could not open the listing. Copy the entire link or ask the seller to share it again.";
 
 function Heading({ title, subtitle }: { title: string; subtitle: string }) {
   return <div className="intro"><h1>{title}</h1><p>{subtitle}</p></div>;
@@ -20,16 +22,16 @@ function Heading({ title, subtitle }: { title: string; subtitle: string }) {
 
 function Photo({ image, title }: { image?: OfferImage; title: string }) {
   return <div className="photo">
-    {image ? <img src={imageSource(image)} alt={title} /> : <div className="photo-empty"><span aria-hidden="true">+</span>La foto aparece acá</div>}
+    {image ? <img src={imageSource(image)} alt={title} /> : <div className="photo-empty"><span aria-hidden="true">+</span>Your photo will appear here</div>}
   </div>;
 }
 
 function Terms({ principal, commission, duration }: { principal: bigint; commission: bigint; duration?: number }) {
   return <Facts>
-    <Row label="Precio">{tada(principal)}</Row>
-    <Row label="Comisión descontada al vendedor">{tada(commission)}</Row>
-    <Row label="Neto de venta" strong>{tada(principal - commission)}</Row>
-    {duration && <Row label="Plazo desde la reserva">{duration / 60_000} min</Row>}
+    <Row label="Price">{tada(principal)}</Row>
+    <Row label="Seller fee">{tada(commission)}</Row>
+    <Row label="Seller receives" strong>{tada(principal - commission)}</Row>
+    {duration && <Row label="Reservation period">{duration / 60_000} min</Row>}
   </Facts>;
 }
 
@@ -54,32 +56,38 @@ export function Publish({ context }: { context: WalletContext }) {
       setTerms(await currentTerms());
     } catch (failure) {
       setTerms(undefined);
-      setTermsError(humanError(failure, "No se pudo consultar la comisión vigente."));
+      setTermsError(humanError(failure, "Could not fetch the current fee."));
     }
   }, []);
   useEffect(() => { void refreshTerms(); }, [refreshTerms]);
+  useEffect(() => { setLink(""); }, [context.wallet]);
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (active.current) return;
     if (!context.wallet) { context.openWallet(); return; }
+    if (!terms) return;
     const wallet = context.wallet;
     active.current = true;
+    context.setPublishing(true);
     setError("");
     setLink("");
-    setWorking("Consultando condiciones de Preprod…");
+    setWorking("Checking Preprod terms…");
     try {
       const headline = title.trim().normalize("NFC");
       if (!headline || new TextEncoder().encode(headline).length > 120) {
-        throw new ProtocolError("invalid_offer", "El título debe tener entre 1 y 120 bytes.");
+        throw new ProtocolError("invalid_offer", "The title must be between 1 and 120 bytes.");
       }
-      if (!photo) throw new ProtocolError("invalid_offer", "Elegí una foto para la publicación.");
+      if (!photo) throw new ProtocolError("invalid_offer", "Choose a photo for the listing.");
       const principalLovelace = toLovelace(price);
       await preprodPayer(wallet, context.selectedPreprod);
       const effectiveTerms = await currentTerms();
       setTerms(effectiveTerms);
+      if (effectiveTerms.feeLovelace !== terms.feeLovelace || effectiveTerms.platformKeyHash !== terms.platformKeyHash) {
+        throw new ProtocolError("terms_changed", "The fee or its recipient changed. Review the updated terms before signing.");
+      }
       if (effectiveTerms.feeLovelace >= principalLovelace) {
-        throw new ProtocolError("invalid_offer", "El precio debe superar la comisión de " + tada(effectiveTerms.feeLovelace) + ".");
+        throw new ProtocolError("invalid_offer", "The price must exceed the fee of " + tada(effectiveTerms.feeLovelace) + ".");
       }
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const payload: OfferTerms = {
@@ -87,53 +95,56 @@ export function Publish({ context }: { context: WalletContext }) {
         expiresAtMs: await chainTime() + 60 * 60_000, reserveDurationMs: duration * 60_000,
         settingsPolicyId: __PREPROD_SETTINGS__.policyId, imageSha256: imageHash(photo),
       };
-      setWorking("Firma solicitada. Revisá los términos en tu wallet.");
+      setWorking("Signature requested. Review the terms in your wallet.");
       const bytes = offerPayloadHex(payload);
       const signature = await signOffer(wallet, bytes);
       const fragment = encodeOfferFragment(signature, photo);
-      if (offerPayloadHex((await verifyOffer(fragment)).terms) !== bytes) {
-        throw new ProtocolError("invalid_signature", "La wallet firmó términos distintos de los mostrados.");
+      const signed = await verifyOffer(fragment);
+      if (offerPayloadHex(signed.terms) !== bytes) {
+        throw new ProtocolError("invalid_signature", "The wallet signed different terms from those shown.");
       }
-      setLink(shareUrl(fragment, "/oferta"));
+      setLink(shareUrl(fragment, "/offer"));
+      rememberListing(signed);
     } catch (failure) {
       context.walletError(failure);
-      setError(humanError(failure, "No se pudo publicar. Revisá la foto, la wallet y el proveedor antes de reintentar."));
+      setError(humanError(failure, "Could not publish the listing. Check the photo, wallet and provider, then try again."));
     } finally {
       active.current = false;
+      context.setPublishing(false);
       setWorking("");
     }
   }
 
   if (simulated) return <>
-    <Heading title="Probá Hold & Sold" subtitle="Abrí una oferta firmada de ejemplo o verificá el comprobante de una operación simulada." />
+    <Heading title="Try Hold & Sold" subtitle="Open a signed sample offer or verify a simulated transaction receipt." />
     <div className="demo-grid">{fixture.reservations.map((item, index) =>
       <section className="panel" key={item.offerId}>
-        <h2>{index === 0 ? "Venta presencial" : "Reintegro al vencimiento"}</h2>
-        <p className="muted">Precio de la publicación · {tada(BigInt(item.principalLovelace))}</p>
+        <h2>{index === 0 ? "In-person sale" : "Refund after expiry"}</h2>
+        <p className="muted">Listing price · {tada(BigInt(item.principalLovelace))}</p>
         <div className="demo-links">
-          <a className="button" href={shareUrl(item.fragment, "/oferta")}>Abrir oferta de ejemplo</a>
-          <a className="text-link" href={shareUrl(receiptFragment(item.receipt), "/reserva")}>Abrir comprobante final</a>
+          <a className="button" href={shareUrl(item.fragment, "/offer")}>Open sample offer</a>
+          <a className="text-link" href={shareUrl(receiptFragment(item.receipt), "/reservation")}>Open final receipt</a>
         </div>
       </section>)}</div>
   </>;
 
   return <>
-    <Heading title="Publicá un artículo" subtitle="Firmá las condiciones y compartí el enlace para que el comprador pueda reservar en Preprod." />
+    <Heading title="List an item" subtitle="Sign the offer and share the link so the buyer can reserve the item on Preprod." />
     <div className="columns">
       <form className="panel form" onSubmit={(event) => void publish(event)}>
-        <h2>Datos de la publicación</h2>
+        <h2>Listing details</h2>
         <fieldset disabled={Boolean(working)}>
-          <label htmlFor="title">Título</label>
-          <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); setLink(""); }} placeholder="Ej. Cámara analógica" />
+          <label htmlFor="title">Title</label>
+          <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); setLink(""); }} placeholder="e.g. Film camera" />
           <div className="two-fields">
-            <div><label htmlFor="price">Precio en tADA</label>
+            <div><label htmlFor="price">Price in tADA</label>
               <input id="price" inputMode="decimal" required value={price} onChange={(event) => { setPrice(event.target.value); setLink(""); }} placeholder="30" /></div>
-            <div><label htmlFor="duration">Plazo de reserva</label>
+            <div><label htmlFor="duration">Reservation period</label>
               <select id="duration" value={duration} onChange={(event) => { setDuration(Number(event.target.value)); setLink(""); }}>
-                <option value={15}>15 minutos</option><option value={5}>5 minutos</option>
+                <option value={15}>15 minutes</option><option value={5}>5 minutes</option>
               </select></div>
           </div>
-          <label htmlFor="photo">Foto del artículo</label>
+          <label htmlFor="photo">Item photo</label>
           <input id="photo" type="file" accept="image/jpeg,image/webp,image/png" onChange={async (event) => {
             const version = ++fileVersion.current;
             const file = event.target.files?.[0];
@@ -145,65 +156,122 @@ export function Publish({ context }: { context: WalletContext }) {
               const result = await thumbnail(file);
               if (fileVersion.current === version) setPhoto(result);
             } catch (failure) {
-              if (fileVersion.current === version) setError(humanError(failure, failure instanceof Error ? failure.message : "Elegí otra foto."));
+              if (fileVersion.current === version) setError(humanError(failure, failure instanceof Error ? failure.message : "Choose another photo."));
             }
           }} />
-          <small>La foto se comprime a una miniatura de hasta 2 KiB para incluirla en el enlace.</small>
+          <small>The app compresses your photo to a thumbnail of up to 2 KiB for the offer link.</small>
         </fieldset>
-        {context.wallet && <div className="address"><span>Dirección de cobro</span><code>{context.wallet.address}</code></div>}
-        {termsError && <Alert danger>{termsError} <button type="button" className="text-link" onClick={() => void refreshTerms()}>Consultar comisión</button></Alert>}
+        {context.wallet && <div className="address"><span>Payment address</span><code>{context.wallet.address}</code></div>}
+        {termsError && <Alert danger>{termsError} <button type="button" className="text-link" onClick={() => void refreshTerms()}>Check fee</button></Alert>}
         {error && <Alert danger>{error}</Alert>}
         {working && <Alert>{working}</Alert>}
-        <button type="submit" disabled={Boolean(working)}>{context.wallet ? "Firmar y generar enlace" : "Conectar wallet para publicar"}</button>
+        <button type="submit" disabled={Boolean(working || (context.wallet && !terms))}>{context.wallet ? "Sign and create link" : "Connect wallet to list"}</button>
         {link && <>
-          <Share label="Enlace de la oferta firmada" value={link} />
-          <a className="text-link" href={link}>Abrir publicación</a>
+          <Share label="Signed offer link" value={link} />
+          <a className="text-link" href={link}>Open listing</a>
         </>}
       </form>
       <aside className="panel summary">
-        <Photo image={photo} title={title || "Vista previa de la publicación"} />
+        <Photo image={photo} title={title || "Listing preview"} />
         <div className="panel-body">
-          <h2>{title.trim() || "Vista previa"}</h2>
+          <h2>{title.trim() || "Preview"}</h2>
           {terms && estimatedPrice > terms.feeLovelace
             ? <Terms principal={estimatedPrice} commission={terms.feeLovelace} duration={duration * 60_000} />
-            : <Facts><Row label="Comisión al vender">{terms ? tada(terms.feeLovelace) : "Pendiente de consulta"}</Row></Facts>}
-          <p className="muted">La oferta se puede aceptar durante una hora. El comprador revisa el costo de red al preparar la reserva.</p>
+            : <Facts><Row label="Seller fee">{terms ? tada(terms.feeLovelace) : "Not yet available"}</Row></Facts>}
+          <p className="muted">The buyer has one hour to accept the offer. They can review the network fee before signing the reservation.</p>
         </div>
       </aside>
     </div>
   </>;
 }
 
-export function OfferView({ reserve, disabled }: { reserve(offer: SignedOffer): void; disabled: boolean }) {
+const availability: Record<OfferStatus, string> = {
+  available: "Available", reserved: "Reserved", sold: "Sold", expired: "Offer expired", unknown: "Availability unknown",
+};
+
+export function OfferView({ reserve, disabled, wallet, openWallet }: {
+  openWallet(): void;
+  reserve(offer: SignedOffer): void; disabled: boolean; wallet?: ConnectedWallet;
+}) {
   const [offer, setOffer] = useState<SignedOffer>();
+  const [status, setStatus] = useState<OfferStatus>();
+  const [reviewer, setReviewer] = useState<ConnectedWallet>();
+  const review = Boolean(wallet && wallet === reviewer);
   const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
   useEffect(() => {
-    let current = true;
-    void verifyOffer(location.hash).then((value) => { if (current) setOffer(value); }).catch((failure: unknown) => {
-      if (current) setError(humanError(failure, errorLink));
+    const request = new AbortController();
+    const { signal } = request;
+    setStatus(undefined);
+    setError("");
+    void verifyOffer(location.hash).then(async (value) => {
+      if (signal.aborted) return;
+      setOffer(value);
+      try {
+        const next = simulated ? "available" : await (await chain()).queryOfferStatus(value, signal);
+        if (signal.aborted) return;
+        setStatus(next);
+      } catch {
+        if (!signal.aborted) setStatus("unknown");
+      }
+    }).catch((failure: unknown) => {
+      if (!signal.aborted) setError(humanError(failure, errorLink, true));
     });
-    return () => { current = false; };
-  }, []);
-  if (!offer) return <div className="intro"><h1>Oferta compartida</h1>{error ? <Alert danger>{error}</Alert> : <Alert>Verificando firma e imagen…</Alert>}</div>;
+    return () => request.abort();
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!wallet || !offer || !status || simulated) return;
+    if (ownsAddress(wallet, offer.terms.sellerAddress) || (status === "available" && review)) {
+      rememberListing(offer);
+      return;
+    }
+    if (status === "available" || status === "unknown") return;
+    const request = new AbortController();
+    void walletReservations(wallet, request.signal).then((rows) => {
+      if (!request.signal.aborted && rows.some(({ datum }) => datum.offerId === offer.offerId)) rememberListing(offer);
+    }).catch(() => { /* A preview must never block the public status. */ });
+    return () => request.abort();
+  }, [offer, wallet, status, review]);
+
+  if (!offer || !status) return <div className="intro"><h1>Shared offer</h1>
+    {error ? <Alert danger>{error}</Alert> : <Alert>{offer ? "Checking availability…" : "Checking the signature and image…"}</Alert>}
+  </div>;
+  const refresh = <button type="button" className="secondary" disabled={disabled}
+    onClick={() => retry(n => n + 1)}>Refresh availability</button>;
+  const seller = wallet && ownsAddress(wallet, offer.terms.sellerAddress);
+  if (!simulated && !seller && (!review || status !== "available")) return <section className="panel form public-state">
+    <h1>{availability[status]}</h1>
+    {status === "available" && (wallet
+      ? <button type="button" disabled={disabled} onClick={() => setReviewer(wallet)}>Review terms</button>
+      : <button type="button" disabled={disabled} onClick={openWallet}>Connect wallet to review</button>)}
+    {status === "unknown" && <Alert danger>Offer signature verified. Availability could not be confirmed. Try again before reserving.</Alert>}
+    {refresh}
+  </section>;
   const { terms } = offer;
   return <>
-    <Heading title={terms.title} subtitle="Verificá el precio y la dirección de cobro antes de preparar la reserva." />
+    <Heading title={terms.title} subtitle="Check the price and payment address before preparing the reservation." />
     <div className="columns detail">
       <section className="panel summary">
-        <Photo image={offer.image} title={"Foto de " + terms.title} />
-        <div className="panel-body"><span className="tag green">Firma de la oferta verificada</span>
-          <div className="address"><span>Dirección de cobro firmada</span><code>{terms.sellerAddress}</code></div>
+        <Photo image={offer.image} title={"Photo of " + terms.title} />
+        <div className="panel-body"><span className="tag green">Offer signature verified</span>
+          <div className="address"><span>Signed payment address</span><code>{terms.sellerAddress}</code></div>
         </div>
       </section>
       <section className="panel form">
-        <h2>Condiciones de la reserva</h2>
+        <div className="heading-row"><h2>Reservation terms</h2>
+          <span className={status === "available" ? "tag green" : "tag amber"}>{availability[status]}</span>
+        </div>
         <Terms principal={terms.principalLovelace} commission={terms.feeLovelace} duration={terms.reserveDurationMs} />
         <Facts>
-          <Row label="Oferta válida hasta">{dateTime(terms.expiresAtMs)}</Row>
-          <Row label="Costo de red">Se calcula al preparar</Row>
+          <Row label="Offer expires">{dateTime(terms.expiresAtMs)}</Row>
+          <Row label="Network fee">Calculated before signing</Row>
         </Facts>
-        <p className="muted">Confirmá la disponibilidad con el vendedor. El enlace puede circular después de reservar el artículo.</p>
-        <button type="button" disabled={disabled} onClick={() => reserve(offer)}>Preparar reserva</button>
+        <p className="muted">Check availability with the seller. Someone may have already reserved the item using this link.</p>
+        <div className="buttons">
+          {status === "available" && <button type="button" disabled={disabled} onClick={() => reserve(offer)}>Prepare reservation</button>}
+          {!simulated && refresh}
+        </div>
       </section>
     </div>
   </>;
@@ -212,16 +280,17 @@ export function OfferView({ reserve, disabled }: { reserve(offer: SignedOffer): 
 function ReceiptLookup({ initial, onSubmit }: { initial: string; onSubmit: (input: string) => void }) {
   const [value, setValue] = useState(initial);
   return <form className="panel lookup" onSubmit={(event) => { event.preventDefault(); onSubmit(value); }}>
-    <label htmlFor="receipt">Enlace o referencia de reserva</label>
+    <label htmlFor="receipt">Reservation link or reference</label>
     <div className="inline-control">
       <input id="receipt" value={value} onChange={(event) => setValue(event.target.value)} required placeholder="txHash#index" />
-      <button type="submit">Verificar</button>
+      <button type="submit">Verify</button>
     </div>
   </form>;
 }
 
-export function ReceiptView({ wallet, disabled, close }: {
+export function ReceiptView({ wallet, walletError, disabled, close }: {
   wallet?: ConnectedWallet; disabled: boolean;
+  walletError(error: unknown): void;
   close(action: "release" | "refund", reservation: ReservationQuery): void;
 }) {
   const [receipt, setReceipt] = useState<Receipt>();
@@ -247,7 +316,7 @@ export function ReceiptView({ wallet, disabled, close }: {
     } catch (failure) {
       if (request.current !== version) return;
       setRes(undefined);
-      setError(humanError(failure, "El proveedor no respondió. Actualizá la consulta cuando esté disponible."));
+      setError(humanError(failure, "The provider did not respond. Try again when it is available."));
     } finally {
       if (request.current === version) setLoading(false);
     }
@@ -259,13 +328,13 @@ export function ReceiptView({ wallet, disabled, close }: {
       const target = readReceipt(location.hash, network);
       setReceipt(target);
       void refresh(target);
-    } catch (failure) { setError(humanError(failure, "Pegá un comprobante válido.")); }
+    } catch (failure) { setError(humanError(failure, "Paste a valid receipt.")); }
   }, [refresh]);
 
   function lookup(input: string) {
     try {
       const target = readReceipt(input, network);
-      history.replaceState(null, "", shareUrl(receiptFragment(target), "/reserva"));
+      history.replaceState(null, "", shareUrl(receiptFragment(target), "/reservation"));
       setReceipt(target);
       setRes(undefined);
       void refresh(target);
@@ -274,50 +343,70 @@ export function ReceiptView({ wallet, disabled, close }: {
       setLoading(false);
       setReceipt(undefined);
       setRes(undefined);
-      setError(humanError(failure, "Pegá un comprobante válido."));
+      setError(humanError(failure, "Paste a valid receipt."));
     }
   }
 
+  const participant = simulated || Boolean(wallet && res?.datum &&
+    (ownsAddress(wallet, res.datum.buyer) || ownsAddress(wallet, res.datum.seller)));
   const status = res ? statuses[res.state] : undefined;
   const live = res?.state === "reserved" || res?.state === "refundable";
-  const allowed = Boolean(live && res?.datum && (simulated || !wallet || canClose(wallet, res.datum)));
+  const allowed = Boolean(live && res?.datum && (simulated || canClose(wallet, res.datum)));
   const closed = res?.state === "refunded" || res?.state === "released";
+  const refund = res?.state === "refundable" || res?.state === "refunded";
 
   return <>
-    <Heading title="Verificá una reserva" subtitle="Consultá el depósito y su cierre con el comprobante de cualquiera de las dos partes." />
-    <ReceiptLookup initial={location.hash ? location.href : ""} onSubmit={lookup} />
+    <Heading title="Verify a reservation" subtitle="Check a shared receipt or connect your wallet to see your purchases and sales." />
+    {!simulated && wallet && !receipt && <WalletReservations key={wallet.addressHex} wallet={wallet}
+      walletError={walletError} disabled={disabled || loading} open={lookup} />}
+    {!simulated && wallet && receipt && <p className="receipt-back"><a className="text-link" href="/reservation">All purchases and sales</a></p>}
+    <ReceiptLookup key={receipt?.ref ?? "manual"} initial="" onSubmit={lookup} />
     {error && <Alert danger>{error}</Alert>}
-    {loading && <Alert>Consultando la reserva…</Alert>}
-    {receipt && <div className="receipt-layout">
+    {loading && <Alert>Checking reservation…</Alert>}
+    {receipt && res && !participant && <section className="panel form public-state">
+      <h2>{live ? "Reserved" : res.state === "released" ? "Sold" :
+        res.state === "refunded" ? "Reservation closed without a sale" : "Status unknown"}</h2>
+      <p className="muted">Only the buyer and seller can view receipt details here.</p>
+      <button type="button" className="secondary" disabled={loading} onClick={() => void refresh(receipt)}>Refresh status</button>
+    </section>}
+    {receipt && error && !participant && <button type="button" className="secondary" disabled={loading}
+      onClick={() => void refresh(receipt)}>Refresh status</button>}
+    {receipt && participant && <div className="receipt-layout">
       <section className="panel form">
-        <h2>Estado de la operación</h2>
+        <h2>Transaction status</h2>
         {status && <div><span className={"tag " + status.tone}>{status.label}</span><p>{status.description}</p></div>}
         {res?.datum && <Facts>
-          <Row label="Principal">{tada(res.datum.principalLovelace)}</Row>
-          <Row label="Comisión descontada al vender">{tada(res.datum.feeLovelace)}</Row>
-          <Row label="Neto de venta">{tada(res.datum.principalLovelace - res.datum.feeLovelace)}</Row>
-          {res.state === "refunded" && <Row label="Principal devuelto" strong>{tada(res.datum.principalLovelace)}</Row>}
-          <Row label="Vencimiento">{dateTime(res.datum.deadlineMs)}</Row>
-          <Row label={closed ? "Costo de red del cierre" : "Costo de red al reservar"}>
-            {simulated ? tada(240000n) : fee !== undefined ? tada(fee) : "Pendiente de consulta"}
+          <Row label="Reserved amount">{tada(res.datum.principalLovelace)}</Row>
+          {refund ? <>
+            <Row label="Platform fee">{tada(0n)}</Row>
+            <Row label={closed ? "Amount refunded" : "Refund available"} strong>{tada(res.datum.principalLovelace)}</Row>
+          </> : <>
+            <Row label="Seller fee on sale">{tada(res.datum.feeLovelace)}</Row>
+            <Row label={res.state === "released" ? "Seller received" : "Seller receives on sale"}>
+              {tada(res.datum.principalLovelace - res.datum.feeLovelace)}
+            </Row>
+          </>}
+          <Row label={refund ? "Expired" : "Reservation deadline"}>{dateTime(res.datum.deadlineMs)}</Row>
+          <Row label={closed ? "Closing network fee" : "Reservation network fee"}>
+            {simulated ? tada(240000n) : fee !== undefined ? tada(fee) : "Not yet available"}
           </Row>
         </Facts>}
         <div className="buttons">
-          <button type="button" className="secondary" disabled={loading} onClick={() => void refresh(receipt)}>Actualizar estado</button>
+          <button type="button" className="secondary" disabled={loading} onClick={() => void refresh(receipt)}>Refresh status</button>
           {allowed && res && <button type="button" disabled={disabled || loading}
             onClick={() => close(res.state === "refundable" ? "refund" : "release", res)}>
-            {res.state === "refundable" ? "Preparar reintegro" : "Preparar liberación"}
+            {res.state === "refundable" ? "Prepare refund" : "Prepare payment release"}
           </button>}
         </div>
-        {live && !allowed && <small>Solo la wallet del comprador puede firmar el cierre.</small>}
+        {live && !allowed && <small>Only the buyer’s wallet can sign the closing transaction.</small>}
       </section>
       <section className="panel form">
-        <h2>Comprobante</h2>
-        <div className="address"><span>Referencia de reserva</span><code>{receipt.ref}</code></div>
-        {res?.datum && <div className="address"><span>Dirección del vendedor</span><code>{res.datum.seller}</code></div>}
-        {closed && res?.closingTxHash && <div className="address"><span>Transacción de cierre confirmada</span><code>{res.closingTxHash}</code></div>}
-        {res?.datum && <Share label="Enlace del comprobante verificado"
-          value={shareUrl(receiptFragment({ ...receipt, closingTxHash: res.closingTxHash }), "/reserva")} />}
+        <h2>Receipt</h2>
+        <div className="address"><span>Reservation reference</span><code>{receipt.ref}</code></div>
+        {res?.datum && <PaymentAddresses datum={res.datum} refund={refund} />}
+        {closed && res?.closingTxHash && <div className="address"><span>Confirmed closing transaction</span><code>{res.closingTxHash}</code></div>}
+        {res?.datum && <Share label="Verified receipt link"
+          value={shareUrl(receiptFragment({ ...receipt, closingTxHash: res.closingTxHash }), "/reservation")} />}
       </section>
     </div>}
   </>;

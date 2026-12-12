@@ -8,7 +8,7 @@ export function shareUrl(fragment: string, pathname = "/"): string {
   const url = new URL(pathname, location.origin);
   url.hash = fragment;
   if (encoder.encode(url.href).length > maxLinkBytes) {
-    throw new ProtocolError("invalid_offer", "El enlace supera 6 KiB. Elegí una foto más simple y volvé a firmar.");
+    throw new ProtocolError("invalid_offer", "The link exceeds 6 KiB. Choose a simpler photo and sign again.");
   }
   return url.href;
 }
@@ -26,7 +26,7 @@ export function readReceipt(value: string, network: TestNetwork): Receipt {
     try {
       fragment = new URL(input).hash;
     } catch {
-      throw new ProtocolError("invalid_reservation", "El enlace del comprobante es inválido");
+      throw new ProtocolError("invalid_reservation", "Invalid receipt link");
     }
   }
   if (!fragment.startsWith("#hsr1=")) {
@@ -34,25 +34,25 @@ export function readReceipt(value: string, network: TestNetwork): Receipt {
     return { version: 1, network, ref: fragment };
   }
   const match = /^#hsr1=(preprod|yaci):([a-f0-9]{64})%23(0|[1-9]\d{0,4})(?::([a-f0-9]{64}))?$/.exec(fragment);
-  if (!match) throw new ProtocolError("invalid_reservation", "El comprobante v1 es inválido");
-  if (match[1] !== network) throw new ProtocolError("wrong_network", "El comprobante pertenece a otra red");
+  if (!match) throw new ProtocolError("invalid_reservation", "Invalid v1 receipt");
+  if (match[1] !== network) throw new ProtocolError("wrong_network", "This receipt belongs to a different network");
   const ref = match[2] + "#" + match[3];
   parseReservationRef(ref);
   return { version: 1, network, ref, closingTxHash: match[4] };
 }
 
 export function toLovelace(input: string): bigint {
-  const parts = /^(0|[1-9]\d{0,13})(?:[.,](\d{1,6}))?$/.exec(input.trim());
-  if (!parts) throw new ProtocolError("invalid_offer", "Ingresá un precio en tADA con hasta seis decimales");
+  const parts = /^(0|[1-9]\d{0,13})(?:\.(\d{1,6}))?$/.exec(input.trim());
+  if (!parts) throw new ProtocolError("invalid_offer", "Enter a tADA price with up to six decimal places. Use a decimal point and leave out commas.");
   return BigInt(parts[1]) * 1_000_000n + BigInt((parts[2] ?? "").padEnd(6, "0"));
 }
 
 export function tada(amount: bigint): string {
-  const whole = (amount / 1_000_000n).toLocaleString("es-AR");
+  const whole = (amount / 1_000_000n).toLocaleString("en-US");
   const tail = (amount % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
-  return whole + (tail ? "," + tail : "") + " tADA";
+  return whole + (tail ? "." + tail : "") + " tADA";
 }
 
 export function dateTime(milliseconds: number): string {
-  return new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "medium" }).format(milliseconds);
+  return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "medium" }).format(milliseconds);
 }

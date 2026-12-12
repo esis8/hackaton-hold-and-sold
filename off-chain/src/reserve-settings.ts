@@ -14,17 +14,17 @@ export async function indexedTime(provider: IFetcher): Promise<number> {
   try {
     const block = await provider.get("blocks/latest");
     const milliseconds = Number(block?.time) * 1000;
-    if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) throw new Error("Timestamp de bloque ausente");
+    if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) throw new Error("Missing block timestamp");
     return milliseconds;
   } catch (error) {
-    throw new ProtocolError("provider_unavailable", "No se pudo consultar el tiempo de cadena", { cause: error });
+    throw new ProtocolError("provider_unavailable", "Could not fetch the current chain time.", { cause: error });
   }
 }
 
 export function checkSettingsReference(ref: ReservationSettingsRef): void {
   if (!/^[0-9a-f]{56}$/.test(ref.policyId) || !/^(?:[a-f0-9]{2}){1,32}$/.test(ref.tokenName) ||
     !ref.address.startsWith("addr_test1") || deserializeAddress(ref.address).scriptHash !== ref.policyId) {
-    throw new ProtocolError("terms_changed", "Instancia de Settings inválida");
+    throw new ProtocolError("terms_changed", "Invalid Settings instance.");
   }
 }
 
@@ -38,26 +38,26 @@ export async function readReservationSettings(
   try {
     utxos = await provider.fetchAddressUTxOs(settings.address, unit);
   } catch (error) {
-    throw new ProtocolError("provider_unavailable", "No se pudo consultar Settings", { cause: error });
+    throw new ProtocolError("provider_unavailable", "Could not fetch Settings.", { cause: error });
   }
   const matches = utxos.filter(({ output }) => output.address === settings.address &&
     output.amount.length === 2 && output.amount.some((amount) => amount.unit === "lovelace") &&
     output.amount.some((amount) => amount.unit === unit && amount.quantity === "1"));
   if (matches.length !== 1 || !matches[0].output.plutusData) {
-    throw new ProtocolError("terms_changed", "No hay Settings activo para las reservas");
+    throw new ProtocolError("terms_changed", "No active Settings instance is available for reservations.");
   }
   const utxo = matches[0];
   try {
     return { utxo, ...readSettingsDatum(utxo.output.plutusData!) };
   } catch (error) {
-    throw new ProtocolError("terms_changed", "El datum de Settings no es compatible", { cause: error });
+    throw new ProtocolError("terms_changed", "Unsupported Settings datum.", { cause: error });
   }
 }
 
 type AdminOptions = { provider: IFetcher; network: NetworkInput; wallet: TxWallet };
 
 function requireTestnet(network: NetworkInput): void {
-  if (networkConfig(network).networkId !== 0) throw new ProtocolError("wrong_network", "Settings requiere testnet");
+  if (networkConfig(network).networkId !== 0) throw new ProtocolError("wrong_network", "Settings requires a testnet.");
 }
 
 export async function launchReservationSettings(
@@ -69,7 +69,7 @@ export async function launchReservationSettings(
   const seed = input.seedRef
     ? utxos.find((utxo) => utxo.txHash === input.seedRef?.txHash && utxo.outputIndex === input.seedRef.outputIndex)
     : utxos[0];
-  if (!seed) throw new ProtocolError("insufficient_funds", "No hay UTxO disponible para inicializar Settings");
+  if (!seed) throw new ProtocolError("insufficient_funds", "No UTxO is available to initialize Settings.");
   const authKeyHash = paymentAddress(changeAddress).pubKeyHash;
   const deployment: SettingsDeployment = {
     seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex }, authKeyHash, applyDelay: 0,

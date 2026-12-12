@@ -1,0 +1,81 @@
+import { useEffect, useState } from "react";
+import type { WalletReservation } from "hold-and-sold-off-chain";
+import { dateTime, receiptFragment, tada } from "./links";
+import { listingPreview } from "./listingPreview";
+import { walletReservations } from "./preprod";
+import { humanError, statuses } from "./status";
+import { Alert } from "./ui";
+import type { ConnectedWallet } from "./wallet";
+
+type Props = {
+  wallet: ConnectedWallet;
+  disabled: boolean;
+  open(fragment: string): void;
+  walletError(error: unknown): void;
+};
+
+function ReservationRow({ row, purchase, disabled, open }: Pick<Props, "disabled" | "open"> & {
+  row: WalletReservation; purchase: boolean;
+}) {
+  const { datum, state, ref, closingTxHash } = row;
+  const preview = listingPreview(datum.offerId);
+  const other = purchase ? datum.seller : datum.buyer;
+  const receipt = receiptFragment({ version: 1, network: "preprod", ref, closingTxHash });
+  const status = statuses[state];
+  return <li className="reservation-item">
+    {preview ? <img src={preview.photo} alt="" /> : <span className="item-placeholder" aria-hidden="true">H·S</span>}
+    <div className="item-summary">
+      <strong>{preview?.title ?? ("Reservation " + ref.slice(0, 10) + "…" + ref.slice(-7))}</strong>
+      {!preview && <small>Photo and title not saved in this profile</small>}
+      <small>{dateTime(row.createdAtMs)}</small>
+      <small title={other}>{purchase ? "Seller" : "Buyer"} · {other.slice(0, 14)}…{other.slice(-9)}</small>
+    </div>
+    <div className="item-amount">
+      <strong>{tada(datum.principalLovelace)}</strong>
+      <span className={"tag " + status.tone}>{status.label}</span>
+    </div>
+    <button type="button" className="secondary" disabled={disabled} onClick={() => open(receipt)}>View receipt</button>
+  </li>;
+}
+
+export function WalletReservations({ wallet, disabled, open, walletError }: Props) {
+  const [list, setList] = useState<WalletReservation[]>();
+  const [attempt, retry] = useState(0);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    setError("");
+    setList(undefined);
+    void walletReservations(wallet, signal).then((result) => {
+      if (!signal.aborted) setList(result);
+    }).catch((failure: unknown) => {
+      if (signal.aborted) return;
+      walletError(failure);
+      setError(humanError(failure, "Could not load all reservations. Check your connection and refresh."));
+    });
+    return () => request.abort();
+  }, [wallet, attempt, walletError]);
+
+  const loading = !list && !error;
+  return <section className="panel lookup wallet-history" aria-label="Your reservations">
+    <div className="heading-row">
+      <h2>Your reservations</h2>
+      <button type="button" className="secondary" disabled={loading || disabled}
+        onClick={() => retry(n => n + 1)}>Refresh history</button>
+    </div>
+    {loading && <Alert>Checking purchases and sales on Preprod…</Alert>}
+    {error && <Alert danger>{error}</Alert>}
+    {list && (["buyer", "seller"] as const).map(role => {
+      const purchase = role === "buyer";
+      const label = purchase ? "Purchases" : "Sales";
+      const items = list.filter(row => row.role === role || row.role === "both");
+      return <section key={role} aria-label={label}>
+        <h3>{label} <span>{items.length.toLocaleString("en-US")}</span></h3>
+        {items.length ? <ul>{items.map(row =>
+          <ReservationRow key={row.ref} row={row} purchase={purchase} disabled={disabled} open={open} />)}
+        </ul> : <p className="muted">No {label.toLowerCase()} for this wallet.</p>}
+      </section>;
+    })}
+  </section>;
+}

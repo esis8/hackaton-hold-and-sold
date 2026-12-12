@@ -39,7 +39,7 @@ const result = await build({
 const outputs = Object.keys(result.metafile.outputs);
 const script = outputs.find((name) => name.endsWith(".js"));
 const css = outputs.find((name) => name.endsWith(".css"));
-if (!script || !css) throw new Error("Faltan los assets de Frontend.");
+if (!script || !css) throw new Error("Missing frontend assets.");
 
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 await writeFile(new URL("index.html", dist), html

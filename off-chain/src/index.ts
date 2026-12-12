@@ -10,3 +10,4 @@ export { readReservationSettings, launchReservationSettings, proposeReservationS
 export type { ReservationSettingsRef } from "./reserve-settings.js";
 export { createPreprodProxyProvider, preprodProxyPath } from "./provider.js";
 export type { SettingsDeployment } from "./settings.js";
+export type { WalletReservation, OfferStatus } from "./history.js";

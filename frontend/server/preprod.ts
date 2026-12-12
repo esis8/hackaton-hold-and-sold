@@ -1,9 +1,9 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { Buffer } from "node:buffer";
+import { createPreprodProxyProvider, HoldAndSold, type ReservationSettingsRef } from "hold-and-sold-off-chain";
 
 const prefix = "/api/cardano/preprod";
 const demeter = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
-const origins = new Set(["http://127.0.0.1:4173", "http://localhost:4173"]);
 
 const readPaths = [
   /^\/(genesis|blocks\/latest|epochs\/(?:latest|\d+)\/parameters)$/,
@@ -35,39 +35,54 @@ async function evaluationBody(req: IncomingMessage) {
   return Buffer.concat(parts);
 }
 
-export function preprodRelay(apiKey: string, upstream: typeof fetch = fetch) {
+function historyPath(settings?: ReservationSettingsRef) {
+  if (!settings?.policyId || !settings.address || !settings.tokenName) return;
+  try {
+    const protocol = new HoldAndSold({
+      provider: createPreprodProxyProvider(), settings, network: "preprod", clock: "preprod",
+    });
+    return "/addresses/" + protocol.address + "/transactions";
+  } catch {
+    // Keep the rest of the relay available when the deployment is incomplete.
+    return undefined;
+  }
+}
+
+export function preprodRelay(apiKey: string, upstream: typeof fetch = fetch, settings?: ReservationSettingsRef) {
+  const history = historyPath(settings);
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const target = req.url ?? "";
     if (target !== prefix && !target.startsWith(prefix + "/")) return next();
     const host = req.headers.host;
-    if ((host !== "127.0.0.1:4173" && host !== "localhost:4173") ||
-      (req.headers.origin && !origins.has(req.headers.origin)) ||
+    const port = req.socket.localPort;
+    if (!port || (host !== "127.0.0.1:" + port && host !== "localhost:" + port) ||
+      (req.headers.origin && req.headers.origin !== "http://" + host) ||
       req.headers["sec-fetch-site"] === "cross-site") {
-      return send(res, 403, "Origen no permitido");
+      return send(res, 403, "Origin not allowed");
     }
     const [path, query = "", ...extra] = target.slice(prefix.length).split("?");
     const evaluate = req.method === "POST" && evaluatePath.test(path);
-    if (!evaluate && (req.method !== "GET" || !readPaths.some((pattern) => pattern.test(path)))) {
-      return send(res, 404, "Operación de proveedor no disponible");
+    if (!evaluate && (req.method !== "GET" || (path !== history && !readPaths.some((pattern) => pattern.test(path))))) {
+      return send(res, 404, "Provider endpoint not available");
     }
     const search = new URLSearchParams(query);
     if (extra.length || (query && (!path.startsWith("/addresses/") ||
       [...search].some(([name, value]) => !pageParameters.get(name)?.test(value) || search.getAll(name).length !== 1)))) {
-      return send(res, 400, "Parámetros de proveedor inválidos");
+      return send(res, 400, "Invalid provider parameters");
     }
-    if (!apiKey) return send(res, 503, "Falta DEMETER_API_KEY en el proceso local");
+    if (!apiKey) return send(res, 503, "DEMETER_API_KEY is missing from the local server environment");
     const headers: Record<string, string> = { project_id: apiKey, accept: "application/json" };
     let body: Buffer | undefined;
     if (evaluate) {
       const type = String(req.headers["content-type"] ?? "").split(";")[0];
       if (!["application/cbor", "application/json", "application/octet-stream"].includes(type)) {
-        return send(res, 415, "Formato de evaluación inválido");
+        return send(res, 415, "Invalid evaluation format");
       }
       headers["content-type"] = type;
       try {
         body = await evaluationBody(req);
       } catch {
-        return send(res, 413, "La evaluación supera el límite");
+        return send(res, 413, "Evaluation request exceeds the size limit");
       }
     }
     try {
@@ -79,16 +94,16 @@ export function preprodRelay(apiKey: string, upstream: typeof fetch = fetch) {
         signal: AbortSignal.timeout(20_000),
       });
       if ([401, 403, 429].includes(response.status) || response.status >= 500) {
-        return send(res, 503, "Proveedor Preprod no disponible");
+        return send(res, 503, "The Preprod provider is unavailable");
       }
-      if (response.status === 404) return send(res, 404, "El proveedor aún no encontró el recurso");
+      if (response.status === 404) return send(res, 404, "The provider has not found this resource yet");
       const data: unknown = await response.json();
       const json = JSON.stringify(data);
-      if (json.includes(apiKey)) return send(res, 502, "Respuesta de proveedor inválida");
+      if (json.includes(apiKey)) return send(res, 502, "Invalid provider response");
       res.writeHead(response.status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(json);
     } catch {
-      send(res, 503, "No se pudo consultar el proveedor Preprod");
+      send(res, 503, "Could not reach the Preprod provider");
     }
   };
 }

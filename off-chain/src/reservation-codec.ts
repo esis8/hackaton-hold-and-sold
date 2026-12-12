@@ -27,7 +27,7 @@ const invalid = (reason: string): never => { throw new ProtocolError("invalid_re
 
 function fields(value: Plutus | undefined, constructor: number, length: number): Plutus[] {
   if (!value || (value.constructor !== constructor && value.constructor !== BigInt(constructor)) || value.fields?.length !== length) {
-    return invalid("Constructor Plutus inesperado");
+    return invalid("Unexpected Plutus constructor");
   }
   return value.fields;
 }
@@ -35,7 +35,7 @@ function fields(value: Plutus | undefined, constructor: number, length: number):
 function readHex(value: Plutus, byteCount: number): string {
   const hex = value.bytes;
   if (typeof hex !== "string" || hex.length !== byteCount * 2 || !/^[a-f0-9]+$/.test(hex)) {
-    return invalid("Campo Plutus de bytes inválido");
+    return invalid("Invalid Plutus byte string");
   }
   return hex;
 }
@@ -44,12 +44,12 @@ function readInteger(value: Plutus): bigint {
   if (typeof value.int === "bigint") return value.int;
   if (typeof value.int === "number" && Number.isSafeInteger(value.int)) return BigInt(value.int);
   if (typeof value.int === "string" && /^-?(?:0|[1-9][0-9]*)$/.test(value.int)) return BigInt(value.int);
-  return invalid("Campo Plutus entero inválido");
+  return invalid("Invalid Plutus integer");
 }
 
 function readNumber(value: Plutus): number {
   const result = Number(readInteger(value));
-  if (!Number.isSafeInteger(result) || result < 0) return invalid("Entero fuera de rango");
+  if (!Number.isSafeInteger(result) || result < 0) return invalid("Integer out of range");
   return result;
 }
 
@@ -96,7 +96,7 @@ export function decodeReservationDatum(cbor: string): ReservationDatum {
   formatReservationRef(seedRef);
   const feeLovelace = readInteger(fee);
   const principalLovelace = readInteger(principal);
-  if (feeLovelace < 1n || principalLovelace <= feeLovelace) return invalid("Reparto inválido");
+  if (feeLovelace < 1n || principalLovelace <= feeLovelace) return invalid("Invalid payment split");
   return {
     offerId: readHex(id, 32), seedRef, buyer: decodeAddress(buyer), seller: decodeAddress(seller),
     principalLovelace, feeLovelace, platformKeyHash: readHex(platform, 28), deadlineMs: readNumber(deadline),
@@ -105,7 +105,7 @@ export function decodeReservationDatum(cbor: string): ReservationDatum {
 
 export function filterTerms(terms: FeeTerms): FeeTerms {
   if (terms.feeLovelace <= 0n || !/^[a-f0-9]{56}$/.test(terms.platformKeyHash)) {
-    throw new ProtocolError("terms_changed", "Configuración de comisión inválida");
+    throw new ProtocolError("terms_changed", "Invalid fee configuration.");
   }
   return terms;
 }
@@ -134,7 +134,7 @@ export function readSettingsDatum(cbor: string) {
   const terms = decodeTerms(current);
   const nextTerms = option(next, (pending) => settingsTermsData(decodeTerms(pending)));
   const applyAfter = option(nextApply, readNumber);
-  if ((nextTerms === null) !== (applyAfter === null)) return invalid("Propuesta de Settings incompleta");
+  if ((nextTerms === null) !== (applyAfter === null)) return invalid("Incomplete Settings proposal");
   return { terms, datum: { current: settingsTermsData(terms), next: nextTerms, nextApply: applyAfter as number | null } };
 }
 

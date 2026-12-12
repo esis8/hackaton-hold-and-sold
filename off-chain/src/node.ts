@@ -6,7 +6,7 @@ import { ProtocolError } from "./protocol-types.js";
 export async function readYaciClock(provider: IFetcher) {
   const genesis = await provider.get("genesis");
   if (Number(genesis?.network_magic) !== 42) {
-    throw new ProtocolError("wrong_network", "El nodo no es el Yaci local de Hold & Sold");
+    throw new ProtocolError("wrong_network", "This node is not the local Hold & Sold Yaci instance");
   }
   const slotLengthMs = Number(genesis.slot_length) * 1_000;
   const epochLength = Number(genesis.epoch_length);
@@ -16,7 +16,7 @@ export async function readYaciClock(provider: IFetcher) {
   if (!Number.isSafeInteger(slot) || slot < 0 || !Number.isSafeInteger(slotTime) || slotTime <= 0 ||
     !Number.isSafeInteger(slotLengthMs) || slotLengthMs <= 0 ||
     !Number.isSafeInteger(epochLength) || epochLength <= 0) {
-    throw new ProtocolError("provider_unavailable", "Yaci devolvió datos de reloj incompletos");
+    throw new ProtocolError("provider_unavailable", "Yaci returned incomplete clock data");
   }
   return customNetwork({ name: "devnet", magic: 42, systemStart: slotTime - slot * slotLengthMs, slotLengthMs, epochLength });
 }
@@ -34,13 +34,13 @@ export async function waitForTx(provider: IFetcher, txHash: string, timeoutMs = 
     }
     await delay(1_000);
   }
-  throw new Error("La transacción de prueba no se confirmó: " + txHash);
+  throw new Error("The test transaction was not confirmed " + txHash);
 }
 
 export async function waitUntil(provider: IFetcher, time: number, timeoutMs = 600_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (await indexedTime(provider) < time) {
-    if (Date.now() >= deadline) throw new Error("El reloj de cadena no alcanzó el plazo esperado");
+    if (Date.now() >= deadline) throw new Error("Chain time did not reach the expected deadline");
     await delay(1_000);
   }
 }

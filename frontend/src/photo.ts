@@ -10,13 +10,13 @@ function encode(canvas: HTMLCanvasElement, mime: OfferImageType, quality: number
 
 export async function thumbnail(file: File): Promise<OfferImage> {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 15 * 1024 * 1024) {
-    throw new Error("Elegí un archivo JPEG, PNG o WebP de hasta 15 MB.");
+    throw new Error("Choose a JPEG, PNG or WebP file up to 15 MB.");
   }
-  const bitmap = await createImageBitmap(file).catch(() => { throw new Error("No se pudo abrir la foto. Elegí otra imagen."); });
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error("Could not open this photo. Choose another image."); });
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { alpha: false });
   try {
-    if (!context) throw new Error("El navegador no pudo preparar la miniatura.");
+    if (!context) throw new Error("Your browser could not create a thumbnail.");
     for (const max of [400, 320, 240, 180, 128, 96, 64, 48]) {
       const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -32,7 +32,7 @@ export async function thumbnail(file: File): Promise<OfferImage> {
         }
       }
     }
-    throw new Error("La miniatura supera 2 KiB. Recortá la foto o elegí otra con menos detalle.");
+    throw new Error("The thumbnail exceeds 2 KiB. Crop the photo or choose a simpler image.");
   } finally {
     bitmap.close();
   }
