@@ -1,24 +1,27 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function wallet(page: Page) {
-  await page.context().addInitScript(() => {
+async function wallet(page: Page, id: "test" | "lace" = "test") {
+  await page.context().addInitScript((id) => {
     const config = new URL(location.href).searchParams.get("case");
     const state = window as unknown as {
       cardano: unknown; requests: number; signatures: number; approve(): void;
     };
     state.requests = 0;
     state.signatures = 0;
-    state.cardano = { test: {
+    // Lace starts each document disconnected, even when the site still has access.
+    let enabled = id !== "lace";
+    state.cardano = { [id]: {
       name: "Session wallet",
       supportedExtensions: [{ cip: 142 }],
       isEnabled: async () => {
         if (config === "error") throw new Error("Extension disconnected");
-        return config !== "revoked";
+        return enabled && config !== "revoked";
       },
       enable: async () => {
         state.requests++;
         if (config === "declined") throw { code: -3 };
         if (config === "pending") await new Promise<void>((resolve) => { state.approve = resolve; });
+        enabled = true;
         return {
           getNetworkId: async () => config === "mainnet" ? 1 : 0,
           getChangeAddress: async () => "60" + (config === "changed" ? "12" : "34").repeat(28),
@@ -29,15 +32,15 @@ async function wallet(page: Page) {
         };
       },
     } };
-  });
+  }, id);
 }
 
 const origin = "http://127.0.0.1:4183";
 const connected = (page: Page) => page.getByRole("banner").getByRole("button", { name: /^Connected wallet test[.]{3}[a-z0-9]{4}$/ });
 const disconnected = (page: Page) => page.getByRole("banner").getByRole("button", { name: "Connect wallet" });
 
-async function authorize(page: Page, query = "") {
-  await wallet(page);
+async function authorize(page: Page, query = "", id: "test" | "lace" = "test") {
+  await wallet(page, id);
   await page.goto(origin + "/" + query);
   await disconnected(page).click();
   await page.getByRole("dialog").getByRole("button", { name: "Session wallet" }).click();
@@ -89,6 +92,44 @@ test("restores a verified wallet on reload, navigation and another tab, and disc
   expect(await page.evaluate(() => (window as unknown as { requests: number }).requests)).toBe(0);
 });
 
+function walletCalls(page: Page) {
+  return page.evaluate(() => {
+    const { requests, signatures } = window as unknown as { requests: number; signatures: number };
+    return { requests, signatures };
+  });
+}
+
+test("restores Lace once per page and respects an explicit disconnect", async ({ page }) => {
+  await authorize(page, "", "lace");
+  await expect(connected(page)).toBeVisible();
+  await page.reload();
+  await expect(connected(page)).toBeVisible();
+  expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
+  await page.getByRole("link", { name: "Purchases & sales" }).click();
+  await expect(connected(page)).toBeVisible();
+  expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
+  await connected(page).click();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(disconnected(page)).toBeVisible();
+  await page.reload();
+  await expect(disconnected(page)).toBeVisible();
+  expect(await walletCalls(page)).toEqual({ requests: 0, signatures: 0 });
+});
+
+for (const scenario of ["declined", "preview", "changed"]) {
+  test("clears the Lace session without retrying after " + scenario, async ({ page }) => {
+    await authorize(page, "", "lace");
+    await expect(connected(page)).toBeVisible();
+    await page.goto(origin + "/?case=" + scenario);
+    await expect(disconnected(page)).toBeVisible();
+    expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
+    expect(await page.evaluate(() => sessionStorage.getItem("hold-and-sold/preprod/wallet-v1"))).toBeNull();
+    await page.reload();
+    await expect(disconnected(page)).toBeVisible();
+    expect(await walletCalls(page)).toEqual({ requests: 0, signatures: 0 });
+  });
+}
+
 for (const scenario of ["revoked", "error", "mainnet", "preview", "changed"]) {
   test("does not restore a wallet when access or identity changes: " + scenario, async ({ page }) => {
     await authorize(page);
@@ -96,10 +137,7 @@ for (const scenario of ["revoked", "error", "mainnet", "preview", "changed"]) {
     await page.goto(origin + "/?case=" + scenario);
     await expect(disconnected(page)).toBeVisible();
     await expect(page.getByRole("alert").first()).toContainText(/wallet|reconnect|Preprod/i);
-    const counters = await page.evaluate(() => {
-      const { requests, signatures } = window as unknown as { requests: number; signatures: number };
-      return { requests, signatures };
-    });
+    const counters = await walletCalls(page);
     expect(counters.signatures).toBe(0);
     expect(counters.requests).toBe(["revoked", "error"].includes(scenario) ? 0 : 1);
     expect(await page.evaluate(() => sessionStorage.getItem("hold-and-sold/preprod/wallet-v1"))).toBeNull();

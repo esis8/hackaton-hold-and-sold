@@ -88,7 +88,10 @@ export async function restoreWallet(saved: Session, signal: AbortSignal) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     extension = find();
   }
-  if (!extension?.isEnabled || !await extension.isEnabled()) {
+  const enabled = await extension?.isEnabled?.();
+  // Lace resets isEnabled on each page load. Only enable() can confirm the saved site's grant.
+  const reconnectLace = saved.extension === "lace" && enabled === false;
+  if (!extension || (!enabled && !reconnectLace)) {
     throw new WalletChanged("Wallet access is unavailable. Connect your wallet to review access.");
   }
   signal.throwIfAborted();
