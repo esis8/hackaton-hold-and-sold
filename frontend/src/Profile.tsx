@@ -1,3 +1,4 @@
+import { Renewals } from "./Renewals";
 import { publicOfferPath } from "./links";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Info, PackageOpen, Pencil, X } from "lucide-react";
@@ -146,6 +147,7 @@ function Editor({ context, profile, items, refresh }: {
   const action = original ? "Sign and update profile" : "Sign and publish profile";
   return <>
     <ProfileHeading title={original ? "Edit your public profile" : "Create your public profile"} />
+    {original && <Renewals context={context} profile={original} items={items} disabled={working || confirming} refresh={refresh} />}
     <div className="columns profile-columns">
       <form className="panel form" onSubmit={submit}>
         <fieldset disabled={working}>

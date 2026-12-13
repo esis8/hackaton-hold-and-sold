@@ -23,7 +23,7 @@ const messages = {
   available: "Your listing is still available. Share the current link instead of creating another offer.",
   reserved: "This item has another reservation. Check Purchases & sales for updates.",
   sold: "This item has already sold. You can’t relist it from this receipt.",
-  unknown: "We couldn’t verify the latest status. Check again before relisting.",
+  unknown: "We can’t confirm that the original offer has expired. Open its signed link with the seller wallet, then check again.",
 };
 
 async function currentReplacement(wallet: ConnectedWallet, id: string, signal: AbortSignal) {

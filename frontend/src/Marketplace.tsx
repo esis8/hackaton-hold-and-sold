@@ -5,12 +5,12 @@ import {
 import type { OfferStatus } from "hold-and-sold-off-chain";
 import { AvatarImage } from "./Photos";
 import { imageSource } from "./photo";
-import { publicOfferPath, tada, toLovelace } from "./links";
+import { dateTime, publicOfferPath, tada, toLovelace } from "./links";
 import { Alert, Skeleton } from "./ui";
 import { Badge, CopyButton, Empty, labels } from "./Icons";
-import { loadMarketplace, type MarketListing, type MarketplaceSnapshot, type PublicProfile, type PublicProfileInput } from "./marketplaceClient";
+import { loadMarketplace, loadPublicListing, type MarketListing, type MarketplaceSnapshot, type PublicProfile, type PublicProfileInput } from "./marketplaceClient";
 
-export function useMarket(enabled = true, live = false) {
+export function useMarket(enabled = true, live = false, publicId?: string) {
   const [snapshot, setSnapshot] = useState<MarketplaceSnapshot>();
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
@@ -34,7 +34,12 @@ export function useMarket(enabled = true, live = false) {
       setError("The marketplace took too long to respond. Please try again.");
     }, 30_000);
     setError("");
-    void loadMarketplace(request.signal).then(data => {
+    void loadMarketplace(request.signal).then(async data => {
+      // A renewed listing gets its own URL. Older links must still resolve to the original signed dates.
+      if (publicId && !data.listings.some(item => item.offer.offerId.startsWith(publicId))) {
+        const original = await loadPublicListing(publicId, request.signal);
+        if (original?.offer.offerId.startsWith(publicId)) data.listings.push(original);
+      }
       if (!request.signal.aborted) setSnapshot(data);
     }).catch(failure => {
       if (request.signal.aborted) return;
@@ -43,7 +48,7 @@ export function useMarket(enabled = true, live = false) {
         ? failure.message : "Check your connection and try again.");
     }).finally(() => window.clearTimeout(timeout));
     return () => { request.abort(); window.clearTimeout(timeout); };
-  }, [version, enabled, live]);
+  }, [version, enabled, live, publicId]);
   useEffect(() => {
     if (!live || !enabled) return;
     const refresh = () => { if (!document.hidden) setVersion(n => n + 1); };
@@ -72,12 +77,12 @@ export function Avatar({ profile }: { profile: PublicProfileInput & { sellerAddr
   </span>;
 }
 
-const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const time = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function Timing({ item }: { item: MarketListing }) {
   const { reserveDurationMs, expiresAtMs } = item.offer.terms;
   const deadline = item.status === "available" ? expiresAtMs : item.reservedUntilMs;
-  const until = deadline && <time dateTime={new Date(deadline).toISOString()}>{time.format(deadline)}</time>;
+  const until = deadline && <time title={dateTime(deadline)} dateTime={new Date(deadline).toISOString()}>{time.format(deadline)}</time>;
   if (item.status === "available") return <>{reserveDurationMs / 60_000} min hold · <span className="time-label">open until </span>{until}</>;
   if (item.status === "reserved") return until ? <>Reserved until {until}</> : <>Reservation active</>;
   if (item.status === "sold") return <>Payment confirmed</>;
@@ -264,7 +269,7 @@ function Browse({ market }: { market: Market }) {
         <button type="button" className="secondary" onClick={()=>{setSearch("");setPrice(priceOptions[0]);choose("all");filterSeller("");}}>Clear filters</button>
       </Empty>}
     </div>
-    <p className="fine-print center">Listings come from public seller profiles. Each offer stays open for 1 hour after it’s signed. Hold &amp; Sold doesn’t verify sellers or items.</p>
+    <p className="fine-print center">Listings come from public seller profiles. New public listings last 30 days. Sellers can renew them after expiry. Hold &amp; Sold doesn’t verify sellers or items.</p>
   </>;
 }
 

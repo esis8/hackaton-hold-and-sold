@@ -1,7 +1,9 @@
-import { verifySignedOffer, type OfferImage, type Receipt, type SignedOffer } from "hold-and-sold-off-chain";
-import { chainTime, currentTerms, walletReservations } from "./preprod";
-import { checkIdentity, WalletChanged, type ConnectedWallet } from "./wallet";
+import { encodeOfferFragment, offerPayloadHex, verifySignedOffer, type OfferImage, type OfferTerms, type Receipt, type SignedOffer } from "hold-and-sold-off-chain";
+import { chain, chainTime, currentTerms, walletReservations } from "./preprod";
+import { checkIdentity, signOffer, WalletChanged, type ConnectedWallet } from "./wallet";
 import { consentPayload, fingerprint, photoReference, readCapability, type ListingData, type ProfileData } from "../server/marketplaceMessage.mjs";
+import { MAX_CLOCK_DRIFT_MS, PUBLIC_VALIDITY_MS, listingExpiry, missingOfferExpiry } from "../server/marketplaceValidity.mjs";
+export { PUBLIC_VALIDITY_MS, DEFAULT_UNLISTED_MINUTES, MAX_UNLISTED_MINUTES, UNLISTED_MINUTES, listingExpiry } from "../server/marketplaceValidity.mjs";
 
 export type PublicProfileInput = {
   displayName: string;
@@ -68,7 +70,13 @@ export async function prepareRelist(
       row.datum.principalLovelace !== principalLovelace || row.datum.feeLovelace !== feeLovelace ||
       row.datum.platformKeyHash !== platformKeyHash)) return { ...result, status: "unknown" };
 
-  const link = publicListing(snapshot, offerId, seller)?.fragment ?? fragment;
+  let link = publicListing(snapshot, offerId, seller)?.fragment ?? fragment;
+  // The catalog omits expired listings. Look up the original only for a visible storefront.
+  if (!link && snapshot?.profiles.some(profile => profile.sellerAddress === seller && profile.showListings)) {
+    const archived = await loadPublicListing(offerId.slice(0, 32), signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (archived?.offer.offerId === offerId && archived.profile.sellerAddress === seller) link = archived.fragment;
+  }
   const offer = link ? await verifySignedOffer(link, {
     network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId,
   }) : undefined;
@@ -80,10 +88,9 @@ export async function prepareRelist(
 
   signal.throwIfAborted();
   const now = await chainTime();
-  // Without the envelope, a one-hour listing could still be live for up to an hour after the first deposit.
-  const expiry = offer?.terms.expiresAtMs ?? Math.min(...related.map(row => row.createdAtMs)) + 3_600_000;
+  const expiry = offer?.terms.expiresAtMs ?? missingOfferExpiry(Math.min(...related.map(row => row.createdAtMs)));
   let status: RelistResult["status"] = "unknown";
-  if (Math.abs(Date.now() - now) <= 300_000) {
+  if (Math.abs(Date.now() - now) <= MAX_CLOCK_DRIFT_MS) {
     if (now >= expiry) status = "ready";
     else if (offer) {
       const active = await currentTerms();
@@ -99,13 +106,14 @@ type ProfileRow = ProfileData & { sellerAddress: string; createdAtMs: number };
 type ListingRow = Omit<MarketListing, "profile" | "offer"> & { sellerAddress: string };
 const endpoint = "/api/marketplace";
 
-async function request<T>(query: string, signal?: AbortSignal, body?: unknown): Promise<T> {
+async function request<T>(query: string, signal?: AbortSignal, body?: unknown, allowMissing = false): Promise<T> {
   const response = await fetch(endpoint + query, {
     signal, cache: "no-store", redirect: "error",
     ...(body === undefined ? {} : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }),
   });
+  if (allowMissing && response.status === 404) return undefined as T;
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new Error("Marketplace is unavailable. You can still share a signed offer link.");
   }
@@ -130,6 +138,117 @@ export async function loadMarketplace(signal?: AbortSignal): Promise<Marketplace
   return { profiles, listings };
 }
 
+export type ExpiredListing = MarketListing & { status: "expired"; photoRef: string };
+export type RenewalDraft = { listing: ExpiredListing; terms: OfferTerms };
+const signing = new Set<string>();
+const signedRenewals = new WeakMap<RenewalDraft, string>();
+
+async function checkedListing(profile: PublicProfile, row: ListingRow): Promise<MarketListing> {
+  const offer = await verifySignedOffer(row.fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
+  if (offer.terms.sellerAddress !== profile.sellerAddress || row.sellerAddress !== profile.sellerAddress) {
+    throw new Error("The signed offer does not belong to this seller.");
+  }
+  const { fragment, publishedAtMs, status } = row;
+  return { profile, offer, fragment, publishedAtMs, status };
+}
+
+export async function loadPublicListing(id: string, signal?: AbortSignal): Promise<MarketListing | undefined> {
+  if (!/^[a-f0-9]{32}$/.test(id)) return;
+  const found = await request<{ profile: PublicProfile; listing: ListingRow } | undefined>(
+    "?offer=" + id, signal, undefined, true,
+  );
+  if (!found?.profile.showListings) return;
+  const listing = await checkedListing(found.profile, found.listing);
+  signal?.throwIfAborted();
+  if (!listing.offer.offerId.startsWith(id)) throw new Error("The offer does not match this short link.");
+  return listing;
+}
+
+export async function loadExpiredListings(wallet: ConnectedWallet, signal?: AbortSignal): Promise<ExpiredListing[]> {
+  const { profile, listings } = await authorize<{
+    profile: PublicProfile; listings: (ListingRow & { photoRef: string })[];
+  }>(wallet, {}, undefined, { action: "expired" }, signal);
+  if (profile.sellerAddress !== wallet.address) throw new Error("The seller account does not match.");
+  const items = await Promise.all(listings.map(async (row): Promise<ExpiredListing> => {
+    const listing = await checkedListing(profile, row);
+    if (row.status !== "expired" || !/^[a-f0-9]{64}\.(webp|jpg)$/.test(row.photoRef)) {
+      throw new Error("Could not verify the expired listing.");
+    }
+    return { ...listing, status: "expired", photoRef: row.photoRef };
+  }));
+  await checkIdentity(wallet);
+  signal?.throwIfAborted();
+  return items;
+}
+
+async function renewalSource(wallet: ConnectedWallet, listing: ExpiredListing, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await checkIdentity(wallet);
+  const previous = await verifySignedOffer(listing.fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
+  if (!listing.profile.showListings || listing.profile.sellerAddress !== wallet.address ||
+      previous.terms.sellerAddress !== wallet.address || previous.offerId !== listing.offer.offerId || listing.status !== "expired") {
+    throw new Error("Connect the original seller and enable public listings before renewing.");
+  }
+  signal?.throwIfAborted();
+  const status = await (await chain()).queryOfferStatus(previous, signal);
+  if (status !== "expired") throw new Error("Only an expired offer without a sale or open reservation can be renewed.");
+  const [now, active] = await Promise.all([chainTime(), currentTerms()]);
+  if (Math.abs(now - Date.now()) > MAX_CLOCK_DRIFT_MS || now < previous.terms.expiresAtMs) {
+    throw new Error("Could not confirm the offer deadline on Preprod.");
+  }
+  if (previous.terms.principalLovelace <= active.feeLovelace) throw new Error("The price must exceed the current seller fee.");
+  await checkIdentity(wallet);
+  signal?.throwIfAborted();
+  return { previous, active, now };
+}
+
+export async function prepareRenewal(
+  wallet: ConnectedWallet, listing: ExpiredListing, signal?: AbortSignal,
+): Promise<RenewalDraft> {
+  const { previous, active, now } = await renewalSource(wallet, listing, signal);
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  return {
+    listing,
+    terms: { ...previous.terms, ...active, nonce, expiresAtMs: listingExpiry(now, true) },
+  };
+}
+
+export async function renewListing(
+  wallet: ConnectedWallet, draft: RenewalDraft, signal?: AbortSignal,
+): Promise<{ offer: SignedOffer; fragment: string }> {
+  const { listing, terms } = draft;
+  const id = listing.offer.offerId;
+  if (signing.has(id)) throw new Error("This renewal is already in progress.");
+  signing.add(id);
+  try {
+    const { previous, active, now } = await renewalSource(wallet, listing, signal);
+    const validFromMs = terms.expiresAtMs - PUBLIC_VALIDITY_MS;
+    const payload = offerPayloadHex(terms);
+    if (validFromMs > now || now - validFromMs > MAX_CLOCK_DRIFT_MS || terms.nonce === previous.terms.nonce ||
+        payload !== offerPayloadHex({ ...previous.terms, ...active, nonce: terms.nonce, expiresAtMs: terms.expiresAtMs })) {
+      throw new Error("The renewal terms changed or the review expired. Review them again.");
+    }
+    // A declined publication signature can retry this draft without creating another offer.
+    let fragment = signedRenewals.get(draft);
+    if (!fragment) {
+      const proof = await signOffer(wallet, payload, signal);
+      fragment = encodeOfferFragment(proof, previous.image);
+    }
+    const offer = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
+    if (offerPayloadHex(offer.terms) !== payload || offer.offerId === id) throw new Error("The signed renewal does not match the review.");
+    signedRenewals.set(draft, fragment);
+    await authorize(wallet, {
+      previousOfferId: id, offerId: offer.offerId, accessHash: await fingerprint(await readCapability(fragment)),
+      photoRef: listing.photoRef, validFromMs,
+    }, undefined, { action: "renew", fragment, previousFragment: listing.fragment }, signal);
+    await checkIdentity(wallet);
+    signal?.throwIfAborted();
+    return { offer, fragment };
+  } finally {
+    signing.delete(id);
+  }
+}
+
 function handle(value: string) {
   return value.trim().replace(/^@/, "").toLowerCase();
 }
@@ -148,8 +267,8 @@ function upload(photo: OfferImage | undefined, max: number) {
 }
 
 async function authorize<T>(
-  wallet: ConnectedWallet, data: ProfileData | ListingData, photo: OfferImage | undefined,
-  listing?: { action: "publish" | "unlisted" | "sold"; fragment: string; previousFragment?: string }, signal?: AbortSignal,
+  wallet: ConnectedWallet, data: ProfileData | ListingData | Record<string, never>, photo: OfferImage | undefined,
+  listing?: { action: "publish" | "unlisted" | "sold" | "renew" | "expired"; fragment?: string; previousFragment?: string }, signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
   const file = upload(photo, (listing ? 200 : 40) * 1024);
@@ -195,6 +314,7 @@ async function savePhoto(
   if (offer.terms.sellerAddress !== wallet.address) throw new Error("Connect the wallet that signed this offer.");
   if (offer.offerId === previousOfferId) throw new Error("Sign a new offer before relisting.");
   const data = {
+    validFromMs: action === "publish" ? offer.terms.expiresAtMs - PUBLIC_VALIDITY_MS : undefined,
     previousOfferId, offerId: offer.offerId, accessHash: await fingerprint(await readCapability(fragment)), photoRef: await photoReference(photo),
   };
   await authorize(wallet, data, photo, { action, fragment, previousFragment }, signal);

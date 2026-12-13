@@ -17,6 +17,10 @@ import { digestPattern, privateBlobImages, validatePhoto } from "../frontend/ser
 import { productionCatalog } from "../frontend/server/marketplaceRedis.mjs";
 import { consentPayload, fingerprint, readCapability, photoReference } from "../frontend/server/marketplaceMessage.mjs";
 
+import {
+  PUBLIC_VALIDITY_MS, DEFAULT_UNLISTED_MINUTES, MAX_UNLISTED_MINUTES, UNLISTED_MINUTES, listingExpiry, missingOfferExpiry,
+} from "../frontend/server/marketplaceValidity.mjs";
+
 const require = createRequire(new URL("../off-chain/package.json", import.meta.url));
 const { MeshWallet } = require("@meshsdk/core");
 const origin = "https://market.example";
@@ -51,6 +55,7 @@ async function actor(scope = policyId) {
     const action = completed ? "sold" : fragment ? (revision ? "publish" : "unlisted") : revision ? "edit" : "create";
     const signed = fragment && await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: scope }).catch(() => null);
     const data = fragment ? { accessHash: await fingerprint(await readCapability(fragment)), offerId: signed?.offerId ?? "ee".repeat(32) } : { ...input };
+    if (action === "publish") data.validFromMs = signed ? signed.terms.expiresAtMs - PUBLIC_VALIDITY_MS : issuedAtMs;
     if (previousOfferId) data.previousOfferId = previousOfferId;
     if (file) data.photoRef = await photoReference(file);
     const value = { action, data, sellerAddress: address, revision, issuedAtMs };
@@ -61,12 +66,21 @@ async function actor(scope = policyId) {
     const payload = offerPayloadHex({
       title: "Blue bicycle", network: "preprod", settingsPolicyId: policyId, sellerAddress: address,
       feeLovelace: 5_000_000n, principalLovelace: 30_000_000n, platformKeyHash: "03".repeat(28),
-      expiresAtMs: Date.now() + 3_599_000, reserveDurationMs: 900_000,
+      expiresAtMs: listingExpiry(Date.now() - 1000, true), reserveDurationMs: 900_000,
       nonce: randomBytes(16).toString("hex"), imageSha256: protocol.imageHash(image), ...changes,
     });
     return encodeOfferFragment(await sign(payload), image);
   }
-  return { address, command, offer };
+  async function authorize(value) {
+    return { ...value, proof: await sign(await consentPayload(value, origin, scope)) };
+  }
+  const expired = revision => authorize({ action: "expired", sellerAddress: address, revision, issuedAtMs: Date.now(), data: {} });
+  async function renew(prior, revision, changes = {}) {
+    const fragment = await offer({ settingsPolicyId: scope, ...changes });
+    const publication = await command(fragment, revision, Date.now(), image, prior.data.offerId);
+    return authorize({ ...publication, action: "renew", previousFragment: prior.fragment, file: undefined });
+  }
+  return { address, command, offer, authorize, expired, renew };
 }
 
 const write = (config, command, headers = {}) => marketplace(new Request(path, {
@@ -187,6 +201,7 @@ test("public status is recomputed and discloses no buyer, balance, receipt or pr
       return { results: [{ status: state, reservedUntilMs: 1234, buyer: "private", closingTxHash: "private" }] };
     };
     const snapshot = await read(config);
+    if (state === "expired") { assert.deepEqual(snapshot.listings, []); continue; }
     const [row] = snapshot.listings;
     assert.equal(row.status, state);
     assert.ok(!("reservedUntilMs" in row));
@@ -326,7 +341,7 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
   const closing = "d2".repeat(32);
   const seedRef = { txHash: "d3".repeat(32), outputIndex: 1 };
   const buyer = (await actor()).address;
-  const start = Math.floor(Date.now() / 1000) - 4000;
+  const start = Math.floor(Date.now() / 1000) - 31 * 86_400;
   const datum = {
     seller: seller.address, buyer, offerId: unsupported.data.previousOfferId, seedRef,
     principalLovelace: 50_000_000n, feeLovelace: 5_000_000n, platformKeyHash: "03".repeat(28),
@@ -384,6 +399,23 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
     assert.equal(preview.headers.get("content-type"), "image/jpeg");
     assert.ok((await preview.arrayBuffer()).byteLength > 1000);
   }
+  // Advance the ledger and the server independently of the five-minute preview cache.
+  const nextPeriod = Date.now() + PUBLIC_VALIDITY_MS;
+  t.mock.method(Date, "now", () => nextPeriod);
+  const archived = snapshot;
+  const expired = await call(await seller.expired(4));
+  assert.equal(expired.status, 200);
+  assert.equal(snapshot, archived);
+  assert.deepEqual((await expired.json()).listings.map(row => row.fragment).sort(), [fragment, relist.fragment].sort());
+  const before = writes;
+  const renewal = await seller.renew(publish, 4);
+  assert.equal((await call(renewal)).status, 201);
+  assert.equal((await call(renewal)).status, 409);
+  assert.equal(writes, before + 1);
+  assert.deepEqual((await (await call()).json()).listings.map(row => row.status), ["available", "sold"]);
+  const prior = await api.fetch(new Request(path + "?offer=" + publish.data.offerId.slice(0, 32)));
+  assert.equal(prior.status, 200);
+  assert.deepEqual((await prior.json()).listing, { ...data.listings[0], status: "expired" });
   process.env.VERCEL_ENV = "preview";
   assert.equal((await call()).status, 503);
   assert.equal((await api.fetch(new Request(path + "?share=" + id))).status, 503);
@@ -393,10 +425,182 @@ const photoRequest = (config, input) => marketplace(new Request(path + "?image=1
   method: "POST", body: JSON.stringify(input), headers: { origin, "content-type": "application/json" },
 }), config);
 
+test("listing deadlines are independent of reservation durations and the API signature clock", () => {
+  const start = Date.parse("2027-01-01T00:00:00Z");
+  assert.equal(listingExpiry(start, true), start + 30 * 86_400_000);
+  assert.equal(DEFAULT_UNLISTED_MINUTES, 60);
+  assert.equal(listingExpiry(start, false), start + 3_600_000);
+  for (const minutes of [1, 17, ...UNLISTED_MINUTES, MAX_UNLISTED_MINUTES]) {
+    assert.equal(listingExpiry(start, false, minutes), start + minutes * 60_000);
+  }
+  for (const invalid of [-1, 0, NaN, 0.5, "60", MAX_UNLISTED_MINUTES + 1]) {
+    assert.throws(() => listingExpiry(start, false, invalid));
+  }
+  for (const invalid of [null, -1, 0, Number.MAX_SAFE_INTEGER]) assert.throws(() => listingExpiry(invalid, true));
+  const cutoff = Date.parse("2026-12-13T13:49:42Z");
+  assert.equal(missingOfferExpiry(cutoff - 1), cutoff - 1 + 3_600_000);
+  assert.equal(missingOfferExpiry(cutoff), cutoff + PUBLIC_VALIDITY_MS);
+});
+
+test("Unlisted uploads accept custom deadlines without exposing listings or granting renewal", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  await write(config, await seller.command(profile));
+  for (const minutes of [1, 60, 117, MAX_UNLISTED_MINUTES]) {
+    const fragment = await seller.offer({ expiresAtMs: listingExpiry(now, false, minutes), reserveDurationMs: 300_000 });
+    const unlisted = await seller.command(fragment);
+    assert.equal((await write(config, unlisted)).status, 201);
+    assert.equal((await get(config, "?offer=" + unlisted.data.offerId.slice(0, 32))).status, 404);
+    assert.equal((await write(config, await seller.renew(unlisted, 1))).status, 403);
+    assert.equal((await photoRequest(config, { capability: await readCapability(fragment) })).status, 200);
+  }
+  assert.deepEqual((await read(config)).listings, []);
+  for (const expiresAtMs of [now, now + PUBLIC_VALIDITY_MS + 1]) {
+    assert.equal((await write(config, await seller.command(await seller.offer({ expiresAtMs })))).status, 400);
+  }
+  const publicOffer = await seller.command(await seller.offer(), 1);
+  const altered = { ...publicOffer, data: { ...publicOffer.data, validFromMs: now } };
+  assert.equal((await write(config, altered)).status, 403);
+  assert.equal((await write(config, await seller.authorize(altered))).status, 400);
+  config.status = async offers => ({ ...await status(offers), now: now - 2000 });
+  assert.equal((await write(config, publicOffer)).status, 409);
+  config.status = status;
+  assert.equal((await write(config, publicOffer)).status, 201);
+});
+
+test("a seller can renew an expired public listing without a deposit once, preserving the prior short link", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const other = await actor();
+  let clock = Date.parse("2027-01-15T12:00:00Z");
+  t.mock.method(Date, "now", () => clock);
+  const autoStatus = async offers => ({
+    now: clock, results: offers.map(offer => ({ status: offer.terms.expiresAtMs <= clock ? "expired" : "available" })),
+  });
+  config.status = autoStatus;
+  assert.equal((await write(config, await seller.command(profile))).status, 201);
+  await write(config, await other.command({ ...profile, username: "other.shop" }));
+  const first = await seller.command(await seller.offer(), 1);
+  assert.equal((await write(config, first)).status, 201);
+  const query = "?offer=" + first.data.offerId.slice(0, 32);
+  assert.equal((await read(config, query)).listing.status, "available");
+  const deadline = first.data.validFromMs + PUBLIC_VALIDITY_MS;
+  clock = deadline - 1;
+  assert.equal((await read(config)).listings[0].status, "available");
+  assert.deepEqual((await (await write(config, await seller.expired(2))).json()).listings, []);
+  assert.equal((await write(config, await seller.renew(first, 2))).status, 409);
+  clock = deadline;
+  assert.deepEqual((await read(config)).listings, []);
+  assert.equal((await read(config, query)).listing.status, "expired");
+  const original = await config.store.read();
+  const authorized = await seller.expired(2);
+  assert.equal((await write(config, { ...await other.expired(1), sellerAddress: seller.address })).status, 403);
+  assert.equal((await write(config, { ...authorized, action: "renew" })).status, 400);
+  assert.deepEqual((await (await write(config, await other.expired(1))).json()).listings, []);
+  const result = await write(config, authorized);
+  assert.equal(result.status, 200);
+  const body = await result.json();
+  assert.equal(body.listings.length, 1);
+  assert.equal(body.listings[0].fragment, first.fragment);
+  assert.equal(body.listings[0].photoRef, first.data.photoRef);
+  assert.equal(body.listings[0].status, "expired");
+  assert.equal(await config.store.read(), original);
+  clock += 300_000;
+  assert.equal((await write(config, authorized)).status, 409);
+  const renewal = await seller.renew(first, 2);
+  assert.equal((await write(config, { ...renewal, action: "publish" })).status, 403);
+  assert.equal((await write(config, { ...renewal, previousFragment: renewal.fragment })).status, 403);
+  assert.equal((await write(config, { ...renewal, file: first.file })).status, 403);
+  const changed = await seller.authorize({ ...renewal, data: { ...renewal.data, photoRef: "fa".repeat(32) + ".jpg" } });
+  assert.equal((await write(config, changed)).status, 403);
+  for (const changes of [{ title: "New item" }, { principalLovelace: 31_000_000n }, { reserveDurationMs: 300_000 }]) {
+    assert.equal((await write(config, await seller.renew(first, 2, changes))).status, 400);
+  }
+  for (const state of ["reserved", "sold", "available", "unknown"]) {
+    config.status = async offers => ({
+      now: clock, results: offers.map(o => ({ status: o.offerId === first.data.offerId ? state : "available" })),
+    });
+    assert.equal((await write(config, renewal)).status, state === "unknown" ? 503 : 409);
+    const response = await write(config, await seller.expired(2));
+    if (state === "unknown") assert.equal(response.status, 503);
+    else assert.deepEqual((await response.json()).listings, []);
+  }
+  config.status = autoStatus;
+  assert.equal(await config.store.read(), original);
+  const second = await seller.renew(first, 2);
+  const saves = await Promise.all([write(config, renewal), write(config, second)]);
+  assert.deepEqual(saves.map(res => res.status).sort(), [201, 409]);
+  const winner = saves[0].status === 201 ? renewal : second;
+  assert.equal((await write(config, winner)).status, 409);
+  assert.equal((await write(config, await seller.renew(first, 3))).status, 409);
+  config.store = config.open();
+  assert.deepEqual((await (await write(config, await seller.expired(3))).json()).listings, []);
+  const visible = await read(config);
+  assert.equal(visible.listings.length, 1);
+  assert.equal(visible.listings[0].fragment, winner.fragment);
+  assert.notEqual(winner.data.offerId, first.data.offerId);
+  assert.equal((await read(config, query)).listing.fragment, first.fragment);
+  assert.equal((await read(config, query)).listing.status, "expired");
+  assert.deepEqual(JSON.parse(await config.store.read()).listings[1], JSON.parse(original).listings[0]);
+  for (const link of [first.fragment, winner.fragment]) {
+    const photo = await photoRequest(config, { capability: await readCapability(link) });
+    assert.equal(photo.status, 200);
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), image.bytes);
+  }
+  clock += PUBLIC_VALIDITY_MS;
+  const next = await seller.renew(winner, 3);
+  const put = t.mock.method(config.images, "put");
+  assert.equal((await write(config, next)).status, 201);
+  assert.equal(put.mock.callCount(), 1);
+  assert.equal(put.mock.calls[0].arguments[1].toString(), next.fragment);
+  assert.equal((await write(config, await seller.command({ ...profile, showListings: false }, 4))).status, 201);
+  assert.deepEqual((await read(config)).listings, []);
+  assert.equal((await get(config, query)).status, 404);
+  assert.equal((await photoRequest(config, { capability: await readCapability(next.fragment) })).status, 404);
+  clock += PUBLIC_VALIDITY_MS;
+  assert.equal((await write(config, await seller.renew(next, 5))).status, 409);
+});
+
+test("legacy public consent preserves its exact one-hour expiry and cannot authorize a new publication", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  let now = Date.parse("2026-12-01T12:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  await write(config, await seller.command(profile));
+  const fragment = await seller.offer({ expiresAtMs: now + 3_600_000 });
+  const old = await seller.command(fragment, 1);
+  delete old.data.validFromMs;
+  const { file, fragment: signed, ...command } = await seller.authorize(old);
+  assert.equal((await write(config, { ...command, fragment: signed, file })).status, 400);
+  const raw = await config.store.read();
+  const db = JSON.parse(raw);
+  db.profiles[0].revision++;
+  db.listings.push({ command, origin, publishedAtMs: now });
+  await config.images.put(await fingerprint("offer/" + command.data.accessHash), Buffer.from(signed));
+  assert.equal(await config.store.commit(raw, JSON.stringify(db)), true);
+  const query = "?offer=" + command.data.offerId.slice(0, 32);
+  now += 3_599_999;
+  assert.equal((await read(config, query)).listing.status, "available");
+  now++;
+  assert.deepEqual((await read(config)).listings, []);
+  assert.equal((await read(config, query)).listing.status, "expired");
+  config.status = async offers => ({ now, results: offers.map(item => ({
+    status: item.terms.expiresAtMs <= now ? "expired" : "available",
+  })) });
+  const renewal = await seller.renew(old, 2);
+  now += 1000;
+  assert.equal((await write(config, renewal)).status, 409);
+  assert.equal((await write(config, await seller.renew(old, 2))).status, 201);
+  assert.equal((await read(config, query)).listing.fragment, fragment);
+  assert.equal((await read(config)).listings.length, 1);
+});
+
 test("a relist requires new consent and a confirmed predecessor, and reuses only the seller's identical photo", async t => {
   const config = fixture(t);
   const seller = await actor();
-  const first = await seller.command(await seller.offer());
+  const first = await seller.command(await seller.offer({ expiresAtMs: listingExpiry(Date.now(), false) }));
   const source = first.data.offerId;
   assert.equal((await write(config, first)).status, 201);
   assert.equal((await write(config, await seller.command(profile))).status, 201);
@@ -459,7 +663,7 @@ test("a link-only refund can be relisted without a profile, with one winner acro
   assert.equal((await write(config, a)).status, 409);
   assert.equal(config.objects.size, 0);
   config.status = async (offers, previous) => {
-    assert.deepEqual(previous, { offerId: source, sellerAddress: seller.address, original: undefined });
+    assert.deepEqual(previous, { offerId: source, sellerAddress: seller.address, original: undefined, missingOfferExpiry });
     return { ...await status(offers), canRelist: true };
   };
   const attempts = await Promise.all([write(config, a), write(config, b)]);
@@ -646,7 +850,9 @@ test("a paid link-only offer needs fresh seller consent, even after its offer de
   const command = await confirm(seller, 2);
   const ordinary = await seller.command(fragment, 2);
   assert.equal((await write(config, ordinary)).status, 400);
-  assert.equal((await write(config, { ...ordinary, action: "sold" })).status, 403);
+  assert.equal((await write(config, { ...ordinary, action: "sold" })).status, 400);
+  const { validFromMs, ...saleData } = ordinary.data;
+  assert.equal((await write(config, { ...ordinary, action: "sold", data: saleData })).status, 403);
   assert.equal((await write(config, await confirm(other, 1))).status, 403);
   assert.equal((await write(config, { ...command, fragment: await seller.offer() })).status, 403);
   assert.equal((await write(config, { ...command, data: { ...command.data, previousOfferId: "f1".repeat(32) } })).status, 400);

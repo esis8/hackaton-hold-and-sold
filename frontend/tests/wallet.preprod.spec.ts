@@ -41,6 +41,7 @@ async function indexer(page: Page, status = 200, magic = 1, fee = 2_000_000) {
 type WalletOptions = {
   magic?: number;
   reject?: boolean;
+  rejectDataRequest?: number;
   networkId?: number;
   cip142?: boolean;
   funded?: boolean;
@@ -125,7 +126,7 @@ async function injectWallet(page: Page, options: WalletOptions = {}) {
           cip142: options.cip142 === false ? undefined : { getNetworkMagic: async () => options.magic ?? 1 },
           signData: async (hex: string, payload: string) => {
             local.signatureRequests++;
-            if (options.reject) throw { code: 3 };
+            if (options.reject || options.rejectDataRequest === local.signatureRequests) throw { code: 3 };
             return local.testSignOffer(hex, payload);
           },
         }),
@@ -918,6 +919,7 @@ test("relist a historical refund with only its price and keep the new link on re
   await indexer(page, 200, 1, 5_000_000);
   const seller = await injectWallet(page);
   const ledger = await reservationLedger(page, seller, secondParty, previousId);
+  ledger.closedAtSeconds = Date.parse("2026-12-12T22:18:00Z") / 1000;
   await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
   await page.goto("/reservation");
   await connect(page);
@@ -970,6 +972,7 @@ test("relist checks the seller again and stops when a second reservation appeare
   await indexer(page);
   const seller = await injectWallet(page, { reject: true });
   const ledger = await reservationLedger(page, seller, secondParty, previousId);
+  ledger.closedAtSeconds = Date.parse("2026-12-12T22:18:00Z") / 1000;
   await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
   await page.goto(ledger.receipt);
   await connect(page);
@@ -1174,7 +1177,8 @@ test("hides expired listings and resolves public links to the exact signed repla
     const history = await reservationLedger(guest, sellerAddress, secondParty, latest.offerId, 30_000_000);
     history.states = ["released"];
     let visible = true;
-    await guest.route("**/api/marketplace*", route => route.fulfill({ json: {
+    await guest.route("**/api/marketplace*", route => new URL(route.request().url()).searchParams.has("offer")
+      ? route.fulfill({ status: 404 }) : route.fulfill({ json: {
       profiles: [profile], listings: [
         { sellerAddress, fragment: first, status: "expired", publishedAtMs: Date.now() - 7_200_000 },
         ...(visible ? [{ sellerAddress, fragment: second, status: "sold", publishedAtMs: Date.now() }] : []),
@@ -1297,4 +1301,331 @@ test("buyer receipts have no permission to show a completed sale", async ({ page
   await connect(page);
   await expect(page.getByText("Payment confirmed", { exact: true })).toBeVisible();
   await expect(page.getByText("Show in Sold")).toHaveCount(0);
+});
+
+const dayMs = 86_400_000;
+const startTime = Date.parse("2027-01-03T12:00:00Z");
+
+async function listingScenario(page: Page, options: WalletOptions = {}) {
+  await indexer(page);
+  const sellerAddress = await injectWallet(page, options);
+  const profile = { sellerAddress, username: "shop.test", displayName: "Morgan", showListings: true, createdAtMs: startTime };
+  type Row = { sellerAddress: string; fragment: string; publishedAtMs: number; status: string; photoRef: string };
+  const records = new Map<string, Row>();
+  const state = { now: startTime, reads: 0, uploads: 0, renewals: 0, failOnce: false, loseReply: false, photos: 0 };
+  await page.clock.setFixedTime(state.now);
+  await page.route("**/api/cardano/preprod/blocks/latest", route =>
+    route.fulfill({ json: { time: Math.floor(state.now / 1000) } }));
+  await page.route("**/api/marketplace*", async route => {
+    const request = route.request();
+    const query = new URL(request.url()).searchParams;
+    if (query.has("image")) {
+      state.photos++;
+      return route.fulfill({ status: 404 });
+    }
+    if (query.has("seller")) return route.fulfill({ json: { revision: 1, issuedAtMs: state.now } });
+    if (query.has("offer")) {
+      const row = [...records].find(([key]) => key.startsWith(query.get("offer")!))?.[1];
+      return row ? route.fulfill({ json: { profile, listing: row } }) : route.fulfill({ status: 404 });
+    }
+    if (request.method() !== "POST") {
+      return route.fulfill({ json: { profiles: [profile], listings: [...records.values()].filter(r => r.status !== "expired") } });
+    }
+    const body = request.postDataJSON();
+    expect(body.sellerAddress).toBe(sellerAddress);
+    expect(body.proof.signature).toBeTruthy();
+    if (body.action === "expired") {
+      state.reads++;
+      return route.fulfill({ json: { profile, listings: state.renewals ? [] :
+        [...records.values()].filter(r => r.status === "expired") } });
+    }
+    const { offerId, previousOfferId, photoRef, validFromMs } = body.data;
+    const offer = await verifySignedOffer(body.fragment, { network: "preprod", settingsPolicyId: policyId });
+    expect(offer.offerId).toBe(offerId);
+    expect(offer.terms.expiresAtMs - validFromMs).toBe(30 * dayMs);
+    if (body.action === "renew") {
+      expect(body.file).toBeUndefined();
+      expect(body.previousFragment).toBe(records.get(previousOfferId)?.fragment);
+      expect(photoRef).toBe(records.get(previousOfferId)?.photoRef);
+      expect(offerId).not.toBe(previousOfferId);
+      if (state.failOnce) {
+        state.failOnce = false;
+        return route.fulfill({ status: 503, json: { message: "Refresh and try again." } });
+      }
+      state.renewals++;
+    } else {
+      expect(body.action).toBe("publish");
+      expect(body.file).toBeTruthy();
+      state.uploads++;
+    }
+    records.set(offerId, { sellerAddress, fragment: body.fragment, publishedAtMs: state.now, status: "available", photoRef });
+    if (state.loseReply && body.action === "renew") return route.abort();
+    return route.fulfill({ status: 201, json: { published: true } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  await expect(page.getByRole("switch")).toBeVisible();
+  const validity = page.getByLabel("Offer validity", { exact: true });
+  const unit = page.getByLabel("Offer validity unit");
+  const period = page.getByLabel("Reservation period");
+  async function publish() {
+    await page.getByLabel("Title").fill("Ceramic bowl");
+    await page.getByLabel("Price in tADA").fill("30");
+    await page.getByLabel("Item photo", { exact: true }).setInputFiles({ name: "bowl.webp", mimeType: "image/webp", buffer: thumbnail });
+    await expect(page.getByRole("button", { name: "Change item photo" })).toBeEnabled();
+    await page.getByRole("switch").check();
+    await page.getByRole("button", { name: "Sign and publish listing" }).click();
+    const notice = page.getByRole("dialog", { name: "Marketplace" });
+    await expect(notice.getByText("Listing published.")).toBeVisible();
+    await notice.getByRole("button", { name: "Close" }).click();
+    const [id, row] = [...records][0];
+    await expect(page.getByLabel("Public offer link")).toHaveValue(new RegExp("/o/" + id.slice(0, 32) + "$"));
+    return { id, row };
+  }
+  async function advance(ms: number) {
+    state.now = startTime + ms;
+    await page.clock.setFixedTime(state.now);
+    if (ms >= 30 * dayMs) [...records.values()][0].status = "expired";
+  }
+  return { profile, sellerAddress, records, state, validity, unit, period, publish, advance };
+}
+
+test("keeps listing validity separate from the signed 5 or 15 minute reservation period", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { validity, unit, period, publish, state } = await listingScenario(page);
+  await expect(validity).toHaveValue("1");
+  await expect(unit).toHaveValue("Hours");
+  await expect(period).toHaveValue("15");
+  const read = async () => verifySignedOffer(new URL(await page.getByLabel("Signed offer link").inputValue()).hash,
+    { network: "preprod", settingsPolicyId: policyId });
+  await completeDraft(page);
+  expect((await read()).terms).toMatchObject({ reserveDurationMs: 900_000, expiresAtMs: startTime + 3_600_000 });
+  await period.selectOption("5");
+  await unit.selectOption("Minutes");
+  await validity.fill("43201");
+  const create = page.getByRole("button", { name: "Sign and create link" });
+  await expect(create).toBeDisabled();
+  await validity.fill("0");
+  await expect(create).toBeDisabled();
+  await validity.fill("37");
+  const toggle = page.getByRole("switch");
+  await toggle.check();
+  await expect(validity).toHaveValue("30");
+  await expect(unit).toHaveValue("Days");
+  await expect(validity).toBeDisabled();
+  await expect(page.locator("#offer-expiry time")).toHaveAttribute("datetime", new Date(startTime + 30 * dayMs).toISOString());
+  await toggle.uncheck();
+  await expect(validity).toHaveValue("37");
+  await expect(unit).toHaveValue("Minutes");
+  await expect(period).toHaveValue("5");
+  await create.click();
+  expect((await read()).terms).toMatchObject({ reserveDurationMs: 300_000, expiresAtMs: startTime + 37 * 60_000 });
+  await expect(page.locator("#offer-expiry time")).toHaveAttribute("datetime", new Date(startTime + 37 * 60_000).toISOString());
+  expect(state.uploads).toBe(0);
+  const { row } = await publish();
+  const long = await verifySignedOffer(row.fragment, { network: "preprod", settingsPolicyId: policyId });
+  expect(long.terms).toMatchObject({ reserveDurationMs: 300_000, expiresAtMs: startTime + 30 * dayMs });
+  expect(state.uploads).toBe(1);
+});
+
+test("renews a public listing with no reservations from a fresh seller session and keeps both URLs distinct", async ({ page }) => {
+  test.setTimeout(130_000);
+  const { state, publish, advance, records, sellerAddress } = await listingScenario(page, { rejectDataRequest: 3 });
+  const { id, row } = await publish();
+  const originalPath = "/o/" + id.slice(0, 32);
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, id, 30_000_000);
+  ledger.states = [];
+  await advance(30 * dayMs - 1000);
+  await page.goto(originalPath);
+  await expect(page.locator(".offer-image .badge")).toHaveText("Available");
+  await advance(30 * dayMs);
+  await page.reload();
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Prepare reservation" })).toHaveCount(0);
+  await advance(31 * dayMs);
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.goto("/profile");
+  await connect(page);
+  const open = page.getByRole("button", { name: "Manage expired listings" });
+  await open.click();
+  expect(await signatureRequests(page)).toBe(0);
+  const load = page.getByRole("button", { name: "Sign to load expired listings" });
+  await load.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  const modal = page.getByRole("dialog");
+  await expect(modal.getByText("Ceramic bowl")).toBeVisible();
+  const readsBeforeReview = state.photos;
+  expect(state.reads).toBe(1);
+  await modal.getByRole("button", { name: "Renew listing" }).click();
+  const confirm = modal.getByRole("button", { name: "Sign and renew listing" });
+  await expect(confirm).toBeEnabled();
+  await expect(modal.locator("time")).toHaveAttribute("datetime", new Date(startTime + 61 * dayMs).toISOString());
+  await expect(modal.getByText("15 min", { exact: true })).toBeVisible();
+  await confirm.click();
+  await expect(modal.getByRole("alert")).toContainText("declined");
+  expect(state.renewals).toBe(0);
+  await expect(modal.getByLabel("New public offer link")).toHaveCount(0);
+  state.failOnce = true;
+  await confirm.click();
+  await expect(modal.getByRole("alert")).toContainText("Refresh");
+  await expect(confirm).toBeEnabled();
+  await confirm.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  const link = modal.getByLabel("New public offer link");
+  await expect(link).toHaveValue(/\/o\/[a-f0-9]{32}$/);
+  expect(state.renewals).toBe(1);
+  expect(state.uploads).toBe(1);
+  expect(state.photos).toBe(readsBeforeReview);
+  expect(await signatureRequests(page)).toBe(5);
+  const [newId, renewed] = [...records][1];
+  const nextOffer = await verifySignedOffer(renewed.fragment, { network: "preprod", settingsPolicyId: policyId });
+  const original = await verifySignedOffer(row.fragment, { network: "preprod", settingsPolicyId: policyId });
+  expect(nextOffer.terms.expiresAtMs).toBe(startTime + 61 * dayMs);
+  expect(original.terms.expiresAtMs).toBe(startTime + 30 * dayMs);
+  expect(nextOffer.terms.imageSha256).toBe(original.terms.imageSha256);
+  expect(nextOffer.terms.reserveDurationMs).toBe(original.terms.reserveDurationMs);
+  const newPath = "/o/" + newId.slice(0, 32);
+  await expect(link).toHaveValue(new RegExp(newPath + "$"));
+  await page.reload();
+  await open.click();
+  expect(await signatureRequests(page)).toBe(0);
+  await load.click();
+  await expect(modal.getByText(/No public listings are eligible/)).toBeVisible();
+  await page.goto("/");
+  await expect(page.locator(".listing-link")).toHaveCount(1);
+  await expect(page.locator(".listing-link")).toHaveAttribute("href", newPath);
+  await page.goto(originalPath);
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  await page.goto("/offer" + row.fragment);
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  await page.goto(newPath);
+  await expect(page.locator(".offer-image .badge")).toHaveText("Available");
+});
+
+test("a recent refund cannot duplicate a long-lived offer when the original link is missing", async ({ page }) => {
+  const { sellerAddress, state, advance, publish } = await listingScenario(page);
+  const { id } = await publish();
+  await advance(2 * 3_600_000);
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, id, 30_000_000);
+  ledger.closedAtSeconds = startTime / 1000 + 1200;
+  await page.goto(ledger.receipt);
+  const relist = page.getByRole("button", { name: "Relist item" });
+  await relist.click();
+  const dialog = page.getByRole("dialog", { name: "Relist item" });
+  await expect(dialog.getByLabel("Current offer link")).toHaveValue(new RegExp("/o/" + id.slice(0, 32) + "$"));
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => sessionStorage.clear());
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.reload();
+  await connect(page);
+  await relist.click();
+  await expect(dialog.getByRole("alert")).toContainText("original offer");
+  await expect(dialog.getByLabel("Title")).toHaveCount(0);
+  expect(await signatureRequests(page)).toBe(0);
+  expect(state.uploads).toBe(1);
+});
+
+test("prevents renewal after a reservation or payment and clears the review on account change", async ({ page }) => {
+  test.setTimeout(100_000);
+  const { sellerAddress, publish, advance, state } = await listingScenario(page);
+  const { id } = await publish();
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, id, 30_000_000);
+  await advance(31 * dayMs);
+  await page.goto("/profile");
+  await page.getByRole("button", { name: "Manage expired listings" }).click();
+  await page.getByRole("button", { name: "Sign to load expired listings" }).click();
+  const review = page.getByRole("button", { name: "Renew listing", exact: true });
+  const modal = page.getByRole("dialog");
+  const sign = page.getByRole("button", { name: "Sign and renew listing" });
+  for (const status of ["reserved", "refundable", "released"] as const) {
+    ledger.states = [status];
+    await review.click();
+    await expect(modal.getByRole("alert")).toContainText("without a sale or open reservation");
+    await expect(sign).toHaveCount(0);
+  }
+  ledger.states = [];
+  await review.click();
+  await expect(sign).toBeEnabled();
+  ledger.states = ["reserved"];
+  await sign.click();
+  await expect(modal.getByRole("alert")).toContainText("without a sale or open reservation");
+  expect(await signatureRequests(page)).toBe(1);
+  await changeAccount(page);
+  await expect(page.getByRole("heading", { name: "Review renewal" })).toHaveCount(0);
+  await expect(page.getByText("Ceramic bowl")).toHaveCount(0);
+  expect(state.renewals).toBe(0);
+});
+
+test("ignores another seller’s expired listing and asks for no signatures on profile load", async ({ page }) => {
+  const { profile, publish, advance } = await listingScenario(page);
+  const { row } = await publish();
+  await advance(31 * dayMs);
+  const other = { ...profile, sellerAddress: secondParty, username: "someone.else" };
+  await page.route("**/api/marketplace*", route => {
+    if (route.request().method() === "POST") return route.fulfill({ json: { profile: other, listings: [row] } });
+    if (new URL(route.request().url()).searchParams.has("seller")) return route.fulfill({ json: { revision: 1, issuedAtMs: startTime + 31 * dayMs } });
+    return route.fulfill({ json: { profiles: [profile], listings: [] } });
+  });
+  await page.goto("/profile#renewals");
+  const modal = page.getByRole("dialog");
+  await expect(modal).toBeVisible();
+  expect(await signatureRequests(page)).toBe(0);
+  await modal.getByRole("button", { name: "Sign to load expired listings" }).click();
+  await expect(modal.getByRole("alert")).toContainText("account does not match");
+  await expect(modal.getByText("Ceramic bowl")).toHaveCount(0);
+  await expect(modal.getByRole("button", { name: "Renew listing" })).toHaveCount(0);
+});
+
+test("the full reservation period starts at construction even just before link expiry", async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  const { period, validity, unit } = await listingScenario(page);
+  await unit.selectOption("Minutes");
+  await validity.fill("2");
+  const buyer = await browser.newPage();
+  const buildTime = startTime + 90_000;
+  await indexer(buyer);
+  await buyer.clock.setFixedTime(buildTime);
+  await injectWallet(buyer);
+  await buyer.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await buyer.route("**/api/cardano/preprod/blocks/latest", route => route.fulfill({ json: { time: buildTime / 1000 } }));
+  await buyer.route("**/api/cardano/preprod/epochs/latest/parameters", route => route.fulfill({ json: { cost_models_raw: {
+    PlutusV1: DEFAULT_V1_COST_MODEL_LIST, PlutusV2: DEFAULT_V2_COST_MODEL_LIST, PlutusV3: DEFAULT_V3_COST_MODEL_LIST,
+  } } }));
+  try {
+    for (const minutes of [5, 15]) {
+      await period.selectOption(String(minutes));
+      if (minutes === 5) await completeDraft(page);
+      else await page.getByRole("button", { name: "Sign and create link" }).click();
+      const url = await page.getByLabel("Signed offer link").inputValue();
+      const { terms } = await verifySignedOffer(new URL(url).hash, { network: "preprod", settingsPolicyId: policyId });
+      expect(terms.expiresAtMs).toBe(buildTime + 30_000);
+      await buyer.goto(url);
+      if (minutes === 5) await connect(buyer);
+      await buyer.getByRole("button", { name: "Review terms" }).click();
+      await buyer.getByRole("button", { name: "Prepare reservation" }).click();
+      const deadline = buyer.getByRole("region", { name: "Review transaction" }).locator("time");
+      await expect(deadline).toHaveAttribute("datetime", new Date(buildTime + minutes * 60_000).toISOString());
+      expect(await signatureRequests(buyer)).toBe(0);
+    }
+  } finally {
+    await buyer.close();
+  }
+});
+
+test("reconciles a lost renewal response with the exact signed catalog entry", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { records, publish, advance, sellerAddress, state } = await listingScenario(page);
+  const { id } = await publish();
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, id, 30_000_000);
+  ledger.states = [];
+  await advance(31 * dayMs);
+  await page.goto("/profile#renewals");
+  await page.getByRole("button", { name: "Sign to load expired listings" }).click();
+  await page.getByRole("button", { name: "Renew listing", exact: true }).click();
+  state.loseReply = true;
+  await page.getByRole("button", { name: "Sign and renew listing" }).click();
+  await expect(page.getByRole("heading", { name: "Listing renewed" })).toBeVisible();
+  const [newId] = [...records][1];
+  await expect(page.getByLabel("New public offer link")).toHaveValue(new RegExp("/o/" + newId.slice(0, 32) + "$"));
+  await expect(page.getByRole("button", { name: "Sign and renew listing" })).toHaveCount(0);
+  expect(state.renewals).toBe(1);
+  expect(await signatureRequests(page)).toBe(3);
 });

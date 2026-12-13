@@ -16,7 +16,7 @@ export async function reservationLedger(page: Page, seller: string, buyer: strin
   const platform = "33".repeat(28);
   const fee = 2_000_000;
   const hash = (index: number) => (40 + index).toString(16).repeat(32);
-  const ledger = { states: ["refunded"] as Ending[], receipt: "/reservation#hsr1=preprod:" + hash(0) + "%230" };
+  const ledger = { closedAtSeconds: undefined as number | undefined, states: ["refunded"] as Ending[], receipt: "/reservation#hsr1=preprod:" + hash(0) + "%230" };
 
   await page.route("**/api/cardano/preprod/**", route => {
     const path = new URL(route.request().url()).pathname.slice("/api/cardano/preprod/".length);
@@ -29,7 +29,8 @@ export async function reservationLedger(page: Page, seller: string, buyer: strin
       const seed = mOutputReference(hash(i + 10), 0);
       const marker = createHash("sha256").update(serializeData(seed), "hex").digest("hex");
       const spent = state === "refunded" || state === "released";
-      const deadline = now + (state === "reserved" ? 900 : -4000);
+      const deadline = spent && ledger.closedAtSeconds !== undefined ? ledger.closedAtSeconds - 10 :
+        now + (state === "reserved" ? 900 : -4000);
       const datum = mConStr0([
         offerId, seed, mPubKeyAddress(deserializeAddress(buyer).pubKeyHash),
         mPubKeyAddress(deserializeAddress(seller).pubKeyHash), principal, fee, platform, deadline * 1000,

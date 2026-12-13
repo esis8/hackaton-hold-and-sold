@@ -138,6 +138,12 @@ input[type=checkbox] { accent-color: var(--blue); }
 .detail, .receipt-layout, .demo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form, fieldset { display: grid; gap: 16px; }
 .form [type=submit] { font-size: 15px; min-height: 50px; }
+.window-inputs { margin-block: 5px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 1fr); gap: 12px; }
+.listing-window small { display: flex; align-items: center; gap: 6px; }
+.listing-window small [role=alert] { color: var(--red); }
+.listing-window input:disabled, .listing-window select:disabled {
+  color: var(--ink); -webkit-text-fill-color: var(--ink); opacity: 1; background-color: var(--bg);
+}
 .two-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
 .inline-control { display: flex; gap: 8px; }
 .inline-control input { flex: 1; }
@@ -709,4 +715,21 @@ dialog::backdrop { background: #0b244080; }
   .relist-dialog > .form { padding: 0 10px calc(12px + env(safe-area-inset-bottom)); }
   .relist-dialog > .form > .heading-row { margin-inline: -10px; padding: 10px 16px; }
   .buttons:has(.relist-button) > button { flex: none; padding-inline: 10px; }
+}
+.renewal-entry, .renew-item { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.renewal-entry { margin-bottom: 20px; padding-block: 16px; }
+.renewal-entry > svg { color: var(--blue); width: 24px; height: 24px; }
+.renewal-entry > div, .renew-item > div { flex: 1 1 190px; overflow-wrap: anywhere; }
+.renewal-entry h2 { font-size: 16px; }
+.renewal-entry p { margin-top: 2px; font-size: 14px; color: var(--muted); }
+.renew-dialog { width: min(540px, calc(100% - 24px)); }
+.renew-list { padding: 0; list-style: none; margin: 0; }
+.renew-list li { padding-block: 14px; border-block-start: 1px solid var(--line); }
+.renew-item img { width: 60px; height: 60px; border-radius: 12px; object-fit: contain; background: var(--wash); }
+.renew-item small { display: block; margin-top: 3px; }
+.renew-dialog .facts dd { max-width: 60%; text-wrap: balance; }
+@media (max-width: 560px) {
+  .renewal-entry button, .renew-item button { width: 100%; }
+  .renewal-entry > div, .renew-item > div { flex-basis: 135px; }
+  .renew-dialog .facts { padding-inline: 10px; font-size: 13px; }
 }

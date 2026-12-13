@@ -35,6 +35,8 @@ function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, 
   const { expiresAtMs, reserveDurationMs } = offer.terms;
   const end = new Date(expiresAtMs);
   const minutes = Math.ceil((expiresAtMs - now) / 60_000);
+  const remaining = minutes >= 1440 ? Math.ceil(minutes / 1440) + (minutes === 1440 ? " day" : " days")
+    : minutes >= 60 ? Math.floor(minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
   const day = end.toDateString() === new Date(now).toDateString() ? "today" :
     end.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   return <>
@@ -44,7 +46,7 @@ function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, 
       </div>
       <div><dt>Offer open until</dt>
         <dd><time dateTime={end.toISOString()} title={dateTime(expiresAtMs)}>{time.format(end)} {day}</time>
-          <small>{minutes > 0 ? minutes + " min left to reserve" : "Check expiry on Preprod"}</small>
+          <small>{minutes > 0 ? remaining + " left to reserve" : "Check expiry on Preprod"}</small>
         </dd>
       </div>
     </dl>

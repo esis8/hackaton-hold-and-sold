@@ -95,7 +95,8 @@ describe("wallet history and public offer status", () => {
   it("checks the old refund and the fresh offer in a single scan, even without an original link", async () => {
     const f = fixture();
     const next = { ...offer, offerId: "dd".repeat(32), terms: { ...offer.terms, expiresAtMs: (now + 5000) * 1000 } };
-    const previous = { sellerAddress: seller, offerId: offer.offerId };
+    const previous = { sellerAddress: seller, offerId: offer.offerId,
+      missingOfferExpiry: (deposit: number) => deposit + 3_600_000 };
     const check = (original?: SignedOffer) => f.app.queryOfferStatuses([next], undefined, { ...previous, original });
     expect((await check(offer)).canRelist).toBe(false);
     f.time(now + 900);
@@ -115,6 +116,35 @@ describe("wallet history and public offer status", () => {
     expect((await f.app.queryOfferStatuses([offer], undefined, previous)).canRelist).toBe(false);
     expect((await f.app.queryOfferStatuses([next], undefined, { ...previous, sellerAddress: stranger })).canRelist).toBe(false);
     expect((await f.app.queryOfferStatuses([next], undefined, { ...previous, offerId: "00".repeat(32) })).canRelist).toBe(false);
+  });
+
+  it("keeps a missing long-lived offer protected until the policy bound, failing closed without a policy", async () => {
+    const f = fixture();
+    f.close(true);
+    const period = 30 * 86_400;
+    const next = { ...offer, offerId: "dd".repeat(32), terms: { ...offer.terms, expiresAtMs: (now + period + 100) * 1000 } };
+    const prior = { sellerAddress: seller, offerId: offer.offerId };
+    const check = () => f.app.queryOfferStatuses([next], undefined, {
+      ...prior, missingOfferExpiry: first => first + period * 1000,
+    });
+    for (const seconds of [7200, period - 1]) {
+      f.time(now + seconds);
+      expect((await check()).canRelist).toBe(false);
+    }
+    f.time(now + period);
+    expect((await f.app.queryOfferStatuses([next], undefined, prior)).canRelist).toBe(false);
+    expect((await check()).canRelist).toBe(true);
+  });
+
+  it("preserves a reservation made just before expiry until a confirmed close", async () => {
+    const f = fixture();
+    const short = { ...offer, terms: { ...offer.terms, expiresAtMs: (now + 1) * 1000 } };
+    for (const time of [now + 1, now + 899, now + 900]) {
+      f.time(time);
+      expect(await f.app.queryOfferStatus(short)).toBe("reserved");
+    }
+    f.close(true);
+    expect(await f.app.queryOfferStatus(short)).toBe("expired");
   });
 
   it("blocks an old refund after another deposit, a sale or an unidentified close", async () => {

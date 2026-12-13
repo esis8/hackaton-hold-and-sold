@@ -258,7 +258,7 @@ export function App() {
     ? wallet.address.replace(/^addr_/, "").slice(0, 4) + "..." + wallet.address.slice(-5)
     : restoring ? "Restoring wallet…" : "Connect wallet";
   const path = location.pathname;
-  const publicId = !simulated && /^\/o\/([a-f0-9]{32})\/?$/.exec(path)?.[1];
+  const publicId = simulated ? undefined : /^\/o\/([a-f0-9]{32})\/?$/.exec(path)?.[1];
   const viewingOffer = Boolean(publicId) || path === "/offer" || location.hash.startsWith("#hs1=");
   const viewingReceipt = path === "/reservation" || location.hash.startsWith("#hsr1=");
   const busy = Boolean(stage || pending || quote || restoring);
@@ -268,7 +268,7 @@ export function App() {
   const profile = path === "/profile";
   const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : selling ? "/sell" : profile ? "/profile" : "/";
   const session = restoring ? savedWallet() : undefined;
-  const market = useMarket(!simulated && (route === "/" || viewingOffer || Boolean(wallet)), route === "/");
+  const market = useMarket(!simulated && (route === "/" || viewingOffer || Boolean(wallet)), route === "/", publicId);
   const matches = publicId ? market.snapshot?.listings.filter(item => item.offer.offerId.startsWith(publicId)) : undefined;
   const fragment = publicId ? (matches?.length === 1 ? matches[0].fragment : "") : location.hash;
   const own = wallet && market.snapshot?.profiles.find(p => p.sellerAddress === wallet.address);
@@ -363,7 +363,9 @@ export function App() {
               {tada(quote.action === "refund" ? 0n : quote.datum.feeLovelace)}
             </Row>
             {quote.action !== "refund" && <Row label="Seller receives">{tada(quote.datum.principalLovelace - quote.datum.feeLovelace)}</Row>}
-            <Row label={quote.action === "refund" ? "Expired" : "Expires"}>{dateTime(quote.datum.deadlineMs)}</Row>
+            <Row label={quote.action === "refund" ? "Expired" : "Reservation deadline"}>
+              <time dateTime={new Date(quote.datum.deadlineMs).toISOString()}>{dateTime(quote.datum.deadlineMs)}</time>
+            </Row>
             <Row label="Network fee" strong>{tada(quote.networkFeeLovelace)}</Row>
           </Facts>
         </div>

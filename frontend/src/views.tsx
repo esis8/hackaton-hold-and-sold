@@ -2,7 +2,8 @@ import { Camera, CheckCircle2, LockKeyhole, CircleHelp, Timer, Link2 } from "luc
 import { OfferLoading, OfferPage } from "./OfferPage";
 import type { Market } from "./Marketplace";
 import { Photo } from "./Photos";
-import { publishListing, saveUnlistedPhoto } from "./marketplaceClient";
+import { ListingWindow, periodLabel, publicDays, useListingWindow } from "./ListingWindow";
+import { findPublicListing, listingExpiry, publishListing, saveUnlistedPhoto } from "./marketplaceClient";
 import { Badge } from "./Icons";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -63,7 +64,9 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
   const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
-  const [signedId, setSignedId] = useState("");
+  const windowLength = useListingWindow(publicOffer);
+  const [signed, setSigned] = useState<SignedOffer>();
+  const signedId = signed?.offerId;
   const publicLink = link && uploaded && publicOffer && signedId
     ? location.origin + publicOfferPath(signedId) : "";
   const [terms, setTerms] = useState<FeeTerms>();
@@ -144,7 +147,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
     event.preventDefault();
     if (active.current || processing || link || context.restoring) return;
     if (!context.wallet) { context.openWallet(); return; }
-    if (!terms) return;
+    if (!terms || !windowLength.valid) return;
     const wallet = context.wallet;
     active.current = true;
     context.setPublishing(true);
@@ -178,7 +181,8 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
       const payload: OfferTerms = {
         ...effectiveTerms, network, title: headline, nonce, sellerAddress: wallet.address, principalLovelace,
-        expiresAtMs: await chainTime() + 60 * 60_000, reserveDurationMs: duration * 60_000,
+        expiresAtMs: listingExpiry(await chainTime(), publicOffer, windowLength.minutes),
+        reserveDurationMs: duration * 60_000,
         settingsPolicyId: __PREPROD_SETTINGS__.policyId, imageSha256: imageHash(photo),
       };
       await relist?.recheck();
@@ -195,7 +199,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
       if (signed.offerId === source?.previousOfferId) {
         throw new ProtocolError("invalid_offer", "The new offer must have a different ID.");
       }
-      setSignedId(signed.offerId);
+      setSigned(signed);
       setLink(shareUrl(fragment, "/offer"));
       relist?.remember(fragment);
       rememberListing(signed, wallet, fragment);
@@ -292,9 +296,11 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
                 <a href="/profile">{profile ? "Manage your listing visibility" : "Create a public profile"}</a>}</span></div>}
           </div>
           <SwitchHint checked={publicOffer}
-            on="Your photo, title, wallet address, price and terms will be public. Sign again to publish and show confirmed sales in Sold."
-            off="Anyone can forward your link. This listing and any sale stay out of Marketplace. A separate signature lets you upload the optimized photo." />
+            on={"Public for " + publicDays + " days. Sign again to publish your photo, title, seller address, price and terms. Renew expired listings from your profile."}
+            off="Anyone can forward this link. It stays out of Marketplace. Sign separately to upload the optimized photo." />
         </>}
+        <ListingWindow value={windowLength} disabled={Boolean(working || reviewing || link)}
+          signedExpiry={link ? signed?.terms.expiresAtMs : undefined} />
         <div className="address payout" aria-busy={context.restoring}><span>Payment address</span>
           <code>{context.restoring ? <><Skeleton /><Skeleton width="60%" /></> :
             context.wallet?.address ?? "Connect a wallet to see your payment address."}</code>
@@ -310,10 +316,10 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
         </div>}
         {relist && reviewing && !link && <>
           <p className="notice">{publicOffer ? "Public · Publish on Marketplace after a second signature." :
-            "Unlisted · This item won’t appear in Marketplace or Sold. Anyone with the link can view and forward it."} The new offer expires one hour after creation.</p>
+            "Unlisted · This item won’t appear in Marketplace or Sold. Anyone with the link can view and forward it."} The new offer stays open for {periodLabel(windowLength.minutes)}.</p>
           <button type="button" className="secondary" disabled={Boolean(working)} onClick={() => setReviewing(false)}>Edit details</button>
         </>}
-        {!link && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && !terms))}>
+        {!link && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && (!terms || !windowLength.valid)))}>
           {relist && !reviewing ? "Review new offer" : context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
         </button>}
         {link && <>
@@ -340,7 +346,8 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
           {terms && estimatedPrice > terms.feeLovelace
             ? <Terms principal={estimatedPrice} commission={terms.feeLovelace} duration={duration * 60_000} />
             : <Facts><Row label="Seller fee">{terms ? tada(terms.feeLovelace) : termsError ? "Not yet available" : <Skeleton width="5em" />}</Row></Facts>}
-          <p className="muted">The buyer has one hour to accept the offer. They can review the network fee before signing the reservation.</p>
+          <p className="muted">{windowLength.valid && <>{publicOffer ? "Public" : "Unlisted"} · {periodLabel(windowLength.minutes)} to reserve. </>}
+            The reservation period starts when the transaction is built. Offer expiry won’t shorten it.</p>
         </div>
       </aside>
     </div>
@@ -447,6 +454,7 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market, walle
   if (!simulated && !seller && status !== "available") return <section className="panel form public-state">
     <div className={"state-symbol " + status}>{status === "expired" ? <Timer/> : <CircleHelp/>}</div>
     <h1>{availability[status]}</h1>
+    {status === "expired" && <p className="muted">This link expired on {dateTime(offer.terms.expiresAtMs)}. Ask the seller for a new link.</p>}
     {status === "unknown" && <Alert danger>Offer signature verified. Availability could not be confirmed. Try again before reserving.</Alert>}
     {refresh}
   </section>;
@@ -465,7 +473,9 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market, walle
       <Row label="Offer expires">{dateTime(terms.expiresAtMs)}</Row>
       <Row label="Network fee">Calculated before signing</Row>
     </Facts>
-    <p className="muted">Check availability with the seller. Someone may have already reserved the item using this link.</p>
+    {status === "expired" ? <p className="muted">This signed link has expired.
+      {seller && findPublicListing(market.snapshot, offer) && <> <a className="text-link" href="/profile#renewals">Manage expired listings</a></>}</p> :
+      <p className="muted">The reservation period starts when the transaction is built. A later offer expiry won’t change the reservation deadline.</p>}
     <div className="buttons">
       {status === "available" && <button type="button" disabled={disabled || checking} onClick={() => reserve(offer)}>Prepare reservation</button>}
       {!simulated && refresh}

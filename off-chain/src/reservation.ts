@@ -50,7 +50,13 @@ export type Receipt = {
   closingTxHash?: string;
 };
 
-export type PreviousOffer = { offerId: string; sellerAddress: string; original?: SignedOffer };
+export type PreviousOffer = {
+  offerId: string;
+  sellerAddress: string;
+  original?: SignedOffer;
+  // Only the application knows which validity policy was in force for a missing link.
+  missingOfferExpiry?: (firstDepositMs: number) => number;
+};
 
 type Deployment = {
   network: TestNetwork;
@@ -192,7 +198,8 @@ export class HoldAndSold {
         original.terms.settingsPolicyId !== this.deployment.settings.policyId)) return denied;
 
     // A missing envelope cannot prove expiry until the full acceptance window has elapsed.
-    const expiry = original?.terms.expiresAtMs ?? first.createdAtMs + 3_600_000;
+    const expiry = original?.terms.expiresAtMs ?? previous.missingOfferExpiry?.(first.createdAtMs);
+    if (!expiry || !Number.isSafeInteger(expiry) || expiry <= first.createdAtMs) return denied;
     const terms = original?.terms ?? first.datum;
     const canRelist = now >= expiry && prior.every(({ state, datum, closingTxHash }) =>
       state === "refunded" && closingTxHash && !samePaymentKey(datum.buyer, datum.seller) &&
