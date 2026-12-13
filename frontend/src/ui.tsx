@@ -106,13 +106,13 @@ export function NoticeDialog({ notice, dismiss, children }: {
   </Modal>;
 }
 
-export function Share({ label, value }: { label: string; value: string }) {
+export function Share({ label, value, id = "share-link" }: { label: string; value: string; id?: string }) {
   const control = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState("");
   return <div className="share">
-    <label htmlFor="share-link">{label}</label>
+    <label htmlFor={id}>{label}</label>
     <div className="inline-control">
-      <input ref={control} id="share-link" value={value} readOnly onFocus={(event) => event.currentTarget.select()} />
+      <input ref={control} id={id} value={value} readOnly onFocus={(event) => event.currentTarget.select()} />
       <button type="button" className="secondary" onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);

@@ -36,6 +36,7 @@ function fixture() {
   const io = new Map<string, { inputs: unknown[]; outputs: unknown[] }>();
   let time = now;
   let live = true;
+  let current = ref;
   const provider = {
     async get(route: string) {
       requests.push(route);
@@ -51,7 +52,7 @@ function fixture() {
     },
     async fetchAddressUTxOs(address: string) {
       requests.push("addresses/" + address + "/utxos");
-      return live ? [{ input: ref, output: { amount: locked.amount, address } }] : [];
+      return live ? [{ input: current, output: { amount: locked.amount, address } }] : [];
     },
   } as unknown as IFetcher;
   const app = new HoldAndSold({ network: "preprod", clock: "preprod", settings, provider });
@@ -73,7 +74,8 @@ function fixture() {
     io.set(closing, { inputs: [{ tx_hash: origin, output_index: 0 }], outputs });
     return outputs;
   }
-  return { app, io, transactions, requests, locked, close, time: (t: number) => { time = t; }, spend: () => { live = false; } };
+  return { app, io, transactions, requests, locked, close, open: (input: typeof ref) => { current = input; live = true; },
+    time: (t: number) => { time = t; }, spend: () => { live = false; } };
 }
 
 describe("wallet history and public offer status", () => {
@@ -88,6 +90,66 @@ describe("wallet history and public offer status", () => {
     expect((await f.app.queryOfferStatuses([offer])).results).toEqual([{ status: "available" }]);
     f.time(now + 3601);
     expect((await f.app.queryOfferStatuses([offer])).results).toEqual([{ status: "expired" }]);
+  });
+
+  it("checks the old refund and the fresh offer in a single scan, even without an original link", async () => {
+    const f = fixture();
+    const next = { ...offer, offerId: "dd".repeat(32), terms: { ...offer.terms, expiresAtMs: (now + 5000) * 1000 } };
+    const previous = { sellerAddress: seller, offerId: offer.offerId };
+    const check = (original?: SignedOffer) => f.app.queryOfferStatuses([next], undefined, { ...previous, original });
+    expect((await check(offer)).canRelist).toBe(false);
+    f.time(now + 900);
+    expect((await check(offer)).canRelist).toBe(false);
+    f.close(true);
+    expect((await check(offer)).canRelist).toBe(false);
+    expect((await check()).canRelist).toBe(false);
+    const expired = { ...offer, terms: { ...offer.terms, expiresAtMs: (now + 850) * 1000 } };
+    expect((await check(expired)).canRelist).toBe(true);
+    f.time(now + 3600);
+    f.requests.length = 0;
+    expect(await check()).toEqual({ now: (now + 3600) * 1000, results: [{ status: "available" }], canRelist: true });
+    expect(f.requests.filter(path => path.includes("/transactions?"))).toHaveLength(1);
+    expect((await check(offer)).canRelist).toBe(true);
+    expect((await check({ ...offer, terms: { ...offer.terms, principalLovelace: 1n } })).canRelist).toBe(false);
+    expect((await check({ ...offer, terms: { ...offer.terms, network: "yaci" } })).canRelist).toBe(false);
+    expect((await f.app.queryOfferStatuses([offer], undefined, previous)).canRelist).toBe(false);
+    expect((await f.app.queryOfferStatuses([next], undefined, { ...previous, sellerAddress: stranger })).canRelist).toBe(false);
+    expect((await f.app.queryOfferStatuses([next], undefined, { ...previous, offerId: "00".repeat(32) })).canRelist).toBe(false);
+  });
+
+  it("blocks an old refund after another deposit, a sale or an unidentified close", async () => {
+    const f = fixture();
+    f.close(true);
+    const second = { txHash: "ec".repeat(32), outputIndex: 0 };
+    const nextSeed = { txHash: "ae".repeat(32), outputIndex: 2 };
+    f.transactions.push(summary(second.txHash, now + 3500));
+    f.io.set(second.txHash, { inputs: [], outputs: [{
+      ...f.locked, amount: [coin("50000000"), { unit: f.app.policyId + markerName(nextSeed), quantity: "1" }],
+      inline_datum: serializeData(reservationDatum({ ...datum, seedRef: nextSeed, deadlineMs: (now + 4200) * 1000 })),
+    }] });
+    f.time(now + 3601);
+    f.open(second);
+    const next = { ...offer, offerId: "dd".repeat(32) };
+    const check = async () => (await f.app.queryOfferStatuses([next], undefined, {
+      offerId: offer.offerId, sellerAddress: seller, original: offer,
+    })).canRelist;
+    expect(await f.app.queryOfferStatus(offer)).toBe("reserved");
+    expect(await check()).toBe(false);
+    f.spend();
+    expect(await f.app.queryOfferStatus(offer)).toBe("unknown");
+    expect(await check()).toBe(false);
+    const sale = "fd".repeat(32);
+    f.transactions.push(summary(sale, now + 3601));
+    const outputs = [seller, recipient].map((address, role) => ({
+      address, output_index: role, amount: [coin(role ? "5000000" : "45000000")],
+      inline_datum: serializeData(taggedPayout(second, role as 0 | 1)),
+    }));
+    f.io.set(sale, { inputs: [{ tx_hash: second.txHash, output_index: 0 }], outputs });
+    expect(await f.app.queryOfferStatus(offer)).toBe("sold");
+    expect(await check()).toBe(false);
+    outputs[0].amount = [coin("1")];
+    expect(await f.app.queryOfferStatus(offer)).toBe("unknown");
+    expect(await check()).toBe(false);
   });
 
   it("checks the indexed network, active fee, freshness and marker payouts before reporting market status", async () => {

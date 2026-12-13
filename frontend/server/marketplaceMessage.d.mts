@@ -8,7 +8,7 @@ export type ProfileData = {
   showListings: boolean;
   photoRef?: string;
 };
-export type ListingData = { offerId: string; accessHash: string; photoRef: string };
+export type ListingData = { offerId: string; previousOfferId?: string; accessHash: string; photoRef: string };
 export function fingerprint(value: Uint8Array | string): Promise<string>;
 export function photoReference(photo: OfferImage): Promise<string>;
 export function readCapability(fragment: string): Promise<string>;

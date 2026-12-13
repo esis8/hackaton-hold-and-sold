@@ -46,8 +46,8 @@ export async function validateUpload(command, file, config, avatar) {
   return bytes;
 }
 
-export async function writePhotos(command, bytes, fragment, images) {
-  await images.put(await photoKey(command), bytes);
+export async function writePhotos(command, bytes, fragment, images, reuse = false) {
+  if (!reuse) await images.put(await photoKey(command), bytes);
   // The portable thumbnail stays in the signed v1 envelope, outside the catalog database.
   if (command.action === "publish") await images.put(await previewKey(command), Buffer.from(fragment));
 }

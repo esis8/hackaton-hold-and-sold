@@ -44,11 +44,12 @@ async function actor(scope = policyId) {
   const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() } });
   const address = await wallet.getChangeAddress();
   const sign = payload => wallet.signData(payload, address);
-  async function command(input, revision = 0, issuedAtMs = Date.now(), file = typeof input === "string" ? image : undefined) {
+  async function command(input, revision = 0, issuedAtMs = Date.now(), file = typeof input === "string" ? image : undefined, previousOfferId) {
     const fragment = typeof input === "string" ? input : undefined;
     const action = fragment ? (revision ? "publish" : "unlisted") : revision ? "edit" : "create";
     const signed = fragment && await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: scope }).catch(() => null);
     const data = fragment ? { accessHash: await fingerprint(await readCapability(fragment)), offerId: signed?.offerId ?? "ee".repeat(32) } : { ...input };
+    if (previousOfferId) data.previousOfferId = previousOfferId;
     if (file) data.photoRef = await photoReference(file);
     const value = { action, data, sellerAddress: address, revision, issuedAtMs };
     const proof = await sign(await consentPayload(value, origin, scope));
@@ -186,7 +187,7 @@ test("public status is recomputed and discloses no buyer, balance, receipt or pr
     const snapshot = await read(config);
     const [row] = snapshot.listings;
     assert.equal(row.status, state);
-    assert.equal(row.reservedUntilMs, state === "reserved" ? 1234 : undefined);
+    assert.ok(!("reservedUntilMs" in row));
     assert.doesNotMatch(JSON.stringify(snapshot), /private|closingTxHash|proof|balance|buyer/);
   }
 });
@@ -265,6 +266,8 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
   });
   let snapshot = null;
   let offline = false;
+  let history = [];
+  const movements = new Map();
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url === process.env.KV_REST_API_URL) {
       assert.equal(init.headers.Authorization, "Bearer simulated-store");
@@ -288,12 +291,20 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
         inline_datum: serializeData(mConStr0([terms, mConStr1([]), mConStr1([])])),
       }]);
     }
-    if (route.includes("/transactions?") || route.includes("/utxos?")) return Response.json([]);
+    if (route.includes("/transactions?")) return Response.json(history);
+    if (route.includes("/utxos?")) return Response.json([]);
+    const [, hash, detail] = route.split("/");
+    if (movements.has(hash)) return Response.json(detail ? movements.get(hash) :
+      { hash, block: "ff".repeat(32), valid_contract: true });
     throw new Error("Unexpected request.");
   });
   assert.equal((await call(await seller.command(profile))).status, 201);
   const fragment = await seller.offer({ settingsPolicyId: settings.policyId });
   const publish = await seller.command(fragment, 1);
+  const unsupported = await seller.command(await seller.offer({ settingsPolicyId: settings.policyId }),
+    1, Date.now(), image, "aa".repeat(32));
+  assert.equal((await call(unsupported)).status, 409);
+  assert.equal(writes, 0);
   assert.equal((await call(publish)).status, 201);
   const data = await (await call()).json();
   assert.equal(data.listings[0].fragment, fragment);
@@ -304,9 +315,43 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
   assert.equal(reads, 1);
   assert.equal((await call()).status, 200);
   assert.equal(reads, 1);
+
+  // The original offer was never published. Only a validated refund authorizes its replacement.
+  const { HoldAndSold } = await import("../off-chain/dist/reservation.js");
+  const { markerName, reservationDatum, taggedPayout } = await import("../off-chain/dist/reservation-codec.js");
+  const contract = new HoldAndSold({ network: "preprod", clock: "preprod", settings, provider: {} });
+  const ref = { txHash: "d1".repeat(32), outputIndex: 0 };
+  const closing = "d2".repeat(32);
+  const seedRef = { txHash: "d3".repeat(32), outputIndex: 1 };
+  const buyer = (await actor()).address;
+  const start = Math.floor(Date.now() / 1000) - 4000;
+  const datum = {
+    seller: seller.address, buyer, offerId: unsupported.data.previousOfferId, seedRef,
+    principalLovelace: 50_000_000n, feeLovelace: 5_000_000n, platformKeyHash: "03".repeat(28),
+    deadlineMs: (start + 300) * 1000,
+  };
+  history = [{ tx_hash: ref.txHash, block_time: start }, { tx_hash: closing, block_time: start + 301 }];
+  const principal = { unit: "lovelace", quantity: "50000000" };
+  movements.set(ref.txHash, { inputs: [], outputs: [{
+    address: contract.address, output_index: 0, inline_datum: serializeData(reservationDatum(datum)),
+    amount: [principal, { unit: contract.policyId + markerName(seedRef), quantity: "1" }],
+  }] });
+  const refund = { address: seller.address, output_index: 0, inline_datum: serializeData(taggedPayout(ref, 2)), amount: [principal] };
+  movements.set(closing, { inputs: [{ tx_hash: ref.txHash, output_index: 0 }], outputs: [refund] });
+  const relist = await seller.command(unsupported.fragment, 2, Date.now(), image, datum.offerId);
+  assert.equal((await call(relist)).status, 409);
+  assert.equal(writes, 2);
+  refund.address = buyer;
+  assert.equal((await call(relist)).status, 201);
+  assert.equal((await call(relist)).status, 409);
+  const visible = await (await call()).json();
+  assert.equal(visible.listings.length, 2);
+  assert.equal(visible.listings[0].fragment, relist.fragment);
+  for (const hidden of [buyer, datum.offerId, closing, ref.txHash]) assert.ok(!JSON.stringify(visible).includes(hidden));
+  assert.equal(reads, 2);
   offline = true;
   assert.equal((await (await call()).json()).listings[0].status, "unknown");
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
   process.env.VERCEL_ENV = "preview";
   assert.equal((await call()).status, 503);
 });
@@ -314,6 +359,96 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
 const photoRequest = (config, input) => marketplace(new Request(path + "?image=1", {
   method: "POST", body: JSON.stringify(input), headers: { origin, "content-type": "application/json" },
 }), config);
+
+test("a relist requires new consent and a confirmed predecessor, and reuses only the seller's identical photo", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const first = await seller.command(await seller.offer());
+  const source = first.data.offerId;
+  assert.equal((await write(config, first)).status, 201);
+  assert.equal((await write(config, await seller.command(profile))).status, 201);
+  const later = Date.now() + 3_700_000;
+  t.mock.method(Date, "now", () => later);
+  const fragment = await seller.offer({ title: "Restored bicycle", principalLovelace: 51_000_000n });
+  const relist = { ...await seller.command(fragment, 1, later, image, source), previousFragment: first.fragment };
+  assert.notEqual(relist.data.offerId, source);
+  const { previousOfferId, ...stripped } = relist.data;
+  assert.equal((await write(config, { ...relist, data: stripped, previousFragment: undefined })).status, 403);
+  assert.equal((await write(config, { ...relist, data: { ...stripped, previousOfferId: "ef".repeat(32) } })).status, 403);
+  assert.equal((await write(config, { ...relist, previousFragment: fragment })).status, 403);
+  assert.equal((await write(config, { ...relist, previousFragment: "#hs1=bad" })).status, 400);
+  const other = await actor();
+  const otherConsent = await other.command(await other.offer(), 0, later, image, source);
+  assert.equal((await write(config, { ...otherConsent, previousFragment: first.fragment })).status, 403);
+  assert.equal((await write(config, otherConsent)).status, 409);
+  assert.equal((await write(config, relist)).status, 409);
+  const put = t.mock.method(config.images, "put");
+  const check = t.mock.fn(async (offers, previous) => {
+    assert.equal(previous.offerId, source);
+    assert.equal(previous.original.offerId, source);
+    assert.equal(previous.sellerAddress, seller.address);
+    assert.equal(offers[0].offerId, relist.data.offerId);
+    return { ...await status(offers), canRelist: true };
+  });
+  config.status = check;
+  assert.equal((await write(config, { ...relist, file: undefined })).status, 400);
+  assert.equal((await write(config, { ...relist, file: { ...relist.file, data: "AA==" } })).status, 400);
+  assert.equal(put.mock.callCount(), 0);
+  assert.equal((await write(config, relist)).status, 201);
+  assert.equal(put.mock.callCount(), 1);
+  assert.equal(put.mock.calls[0].arguments[1].toString(), fragment);
+  const again = await seller.command(await seller.offer(), 2, later, image, source);
+  assert.equal((await write(config, again)).status, 409);
+  assert.equal((await write(config, relist)).status, 409);
+  assert.equal(check.mock.callCount(), 3);
+  config.status = status;
+  const snapshot = await read(config);
+  assert.equal(snapshot.listings.length, 1);
+  assert.equal(snapshot.listings[0].fragment, fragment);
+  assert.ok(!JSON.stringify(snapshot).includes(first.fragment));
+  assert.ok(!JSON.stringify(snapshot).includes(source));
+  assert.doesNotMatch(await config.store.read(), /#hs1=|previousFragment/);
+  for (const link of [first.fragment, fragment]) {
+    const response = await photoRequest(config, { capability: await readCapability(link) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), image.bytes);
+  }
+  assert.equal((await photoRequest(config, { capability: source })).status, 404);
+});
+
+test("a link-only refund can be relisted without a profile, with one winner across concurrent saves", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const source = "ce".repeat(32);
+  const next = () => seller.offer().then(link => seller.command(link, 0, Date.now(), image, source));
+  const [a, b] = await Promise.all([next(), next()]);
+  config.status = async offers => ({ ...await status(offers), canRelist: false });
+  assert.equal((await write(config, a)).status, 409);
+  assert.equal(config.objects.size, 0);
+  config.status = async (offers, previous) => {
+    assert.deepEqual(previous, { offerId: source, sellerAddress: seller.address, original: undefined });
+    return { ...await status(offers), canRelist: true };
+  };
+  const attempts = await Promise.all([write(config, a), write(config, b)]);
+  assert.deepEqual(attempts.map(item => item.status).sort(), [201, 409]);
+  assert.equal((await write(config, await next())).status, 409);
+  const [winner, loser] = attempts[0].ok ? [a, b] : [b, a];
+  assert.equal((await photoRequest(config, { capability: await readCapability(winner.fragment) })).status, 200);
+  assert.equal((await photoRequest(config, { capability: await readCapability(loser.fragment) })).status, 404);
+  assert.deepEqual(await read(config), { profiles: [], listings: [] });
+});
+
+test("the server rejects a still-active original before checking storage or the index", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const prior = await seller.command(await seller.offer());
+  const next = await seller.command(await seller.offer(), 0, Date.now(), image, prior.data.offerId);
+  const check = t.mock.method(config, "status");
+  assert.equal((await write(config, { ...next, previousFragment: prior.fragment })).status, 409);
+  assert.equal((await write(config, await seller.command(prior.fragment, 0, Date.now(), image, prior.data.offerId))).status, 400);
+  assert.equal(config.objects.size, 0);
+  assert.equal(check.mock.callCount(), 0);
+});
 
 test("unlisted photos work without a profile only for holders of the signed link", async t => {
   const config = fixture(t);

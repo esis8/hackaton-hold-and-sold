@@ -23,6 +23,6 @@ export function handle(request, dependencies) {
   }
   return marketplace(request, {
     protocol, store, images, settings,
-    status: offers => protocol.readMarketStatus(offers, settings, env.DEMETER_API_KEY?.trim()),
+    status: (offers, previous) => protocol.readMarketStatus(offers, settings, env.DEMETER_API_KEY?.trim(), fetch, previous),
   });
 }

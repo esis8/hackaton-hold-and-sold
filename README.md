@@ -81,6 +81,10 @@ Local Preprod uses SQLite at `.marketplace/catalog.sqlite` and files under `.mar
 
 Connect the same account and open **Purchases & sales**. Select **Refresh history** to check for new reservations or changes to a payment. The app reads the reservation contract history and matches payment credentials from the connected wallet locally. This works without a link, even after a refund or a sale. An offer with no reservation has no record on the blockchain.
 
+After **Refund confirmed**, the original seller can select **Relist item** on the receipt. The app checks for a later reservation or sale before opening a draft. If the original offer is still available, share its existing link. Otherwise, review the price, photo, title, reservation period and current fee. When the signed offer is missing, only the price is recovered and the app waits up to an hour after the first reservation to rule out an active link.
+
+A relisted item starts as **Unlisted**. Choose **Public** explicitly to publish it. Signing creates a new offer and link without changing the refund or moving funds. Marketplace accepts only one saved replacement per original offer and seller. A link created without an upload stays outside the catalog, so keep it for sharing across devices.
+
 The browser can remember a signed listing’s title and thumbnail on this site. A new profile or device may show just the reservation reference, date, amount, counterparty and status. The app tries to restore authorized wallet access on reload and in other open tabs on this site. Choose **Disconnect** in the wallet menu to clear the session across those tabs. A change of account, network or extension permissions can require a new connection.
 
 Only participating wallets see receipt details in the Preprod interface. This is a display rule. Cardano transactions are public and the signed offer link contains the offer terms. Availability reflects indexed transactions. Two buyers can start a reservation at the same time, so check the confirmed receipt for each transaction.

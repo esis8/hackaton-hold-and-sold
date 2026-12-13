@@ -110,10 +110,12 @@ export function canClose(wallet: ConnectedWallet | undefined, datum: Reservation
   return Boolean(wallet && deserializeAddress(wallet.address).pubKeyHash === deserializeAddress(datum.buyer).pubKeyHash);
 }
 
-export async function signOffer(wallet: ConnectedWallet, payload: string): Promise<OfferSignature> {
+export async function signOffer(wallet: ConnectedWallet, payload: string, signal?: AbortSignal): Promise<OfferSignature> {
   try {
     await checkIdentity(wallet);
+    signal?.throwIfAborted();
     const signature = await wallet.api.signData(wallet.addressHex, payload);
+    signal?.throwIfAborted();
     await checkIdentity(wallet);
     return signature;
   } catch (error) {

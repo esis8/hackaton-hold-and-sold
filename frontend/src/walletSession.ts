@@ -1,9 +1,10 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
-import { clearReservationLayouts } from "./reservationLayout";
+import { resetReservationLayouts } from "./reservationLayout";
 import { checkWalletFunds } from "./preprod";
 import { connect, extensions, WalletChanged, type ConnectedWallet } from "./wallet";
 
+export const sellerLinkPrefix = "hold-and-sold/preprod/seller-link/";
 const sessionKey = "hold-and-sold/preprod/wallet-v1";
 export type Session = { extension: string; account: string; selected: boolean; magic: boolean };
 
@@ -26,7 +27,16 @@ export function savedWallet(): Session | undefined {
 }
 
 export function rememberWallet(wallet?: ConnectedWallet, selected = false) {
-  if (!wallet || savedWallet()?.account !== accountId(wallet)) clearReservationLayouts();
+  if (!wallet || savedWallet()?.account !== accountId(wallet)) {
+    resetReservationLayouts(Boolean(wallet));
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith(sellerLinkPrefix)) sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Session storage may be unavailable.
+    }
+  }
   try {
     if (!wallet) return sessionStorage.removeItem(sessionKey);
     const session: Session = {

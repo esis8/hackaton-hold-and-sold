@@ -15,6 +15,10 @@ export function useMarket(enabled = true, live = false) {
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const retry = () => setVersion(n => n + 1);
+  const refreshOffer = () => {
+    setSnapshot(undefined);
+    retry();
+  };
   useEffect(() => {
     if (!enabled) return;
     if (document.hidden) {
@@ -47,7 +51,7 @@ export function useMarket(enabled = true, live = false) {
     document.addEventListener("visibilitychange", refresh);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [enabled, live]);
-  return { snapshot, error, retry };
+  return { snapshot, error, retry, refreshOffer };
 }
 
 export type Market = ReturnType<typeof useMarket>;

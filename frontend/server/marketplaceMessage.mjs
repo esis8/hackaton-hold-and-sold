@@ -20,6 +20,8 @@ export async function consentPayload(command, origin, policyId) {
   const fields = action === "publish" || action === "unlisted"
     ? [data.offerId, data.accessHash, data.photoRef]
     : [data.displayName, data.username, data.area ?? null, data.bio ?? null, data.showListings, data.photoRef ?? null];
+  // Preserve existing v2 consents while binding a relist to its predecessor.
+  if ((action === "publish" || action === "unlisted") && data.previousOfferId !== undefined) fields.push(data.previousOfferId);
   const purpose = {
     publish: "Publish signed offer and photo", unlisted: "Upload unlisted photo for link holders",
     create: "Create public profile", edit: "Edit public profile",

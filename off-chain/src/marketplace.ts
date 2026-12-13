@@ -1,6 +1,6 @@
 import type { IFetcher, UTxO } from "@meshsdk/core";
 import type { SignedOffer } from "./offer.js";
-import { HoldAndSold } from "./reservation.js";
+import { HoldAndSold, type PreviousOffer } from "./reservation.js";
 import { readReservationSettings, type ReservationSettingsRef } from "./reserve-settings.js";
 
 export { verifyPaymentSignature, verifySignedOffer, paymentAddress, imageHash } from "./offer.js";
@@ -50,6 +50,7 @@ function indexer(key: string, signal: AbortSignal, upstream: typeof fetch) {
 
 export async function readMarketStatus(
   offers: SignedOffer[], settings: ReservationSettingsRef, key: string, upstream = fetch,
+  previous?: PreviousOffer,
 ) {
   if (!key) throw new Error("Missing Preprod configuration.");
   const signal = AbortSignal.timeout(20_000);
@@ -58,7 +59,8 @@ export async function readMarketStatus(
   if (String(genesis.network_magic ?? genesis.networkMagic) !== "1") throw new Error("Expected Preprod.");
   const reader = provider as unknown as IFetcher;
   const protocol = new HoldAndSold({ network: "preprod", clock: "preprod", settings, provider: reader });
-  const { now, results } = await protocol.queryOfferStatuses(offers, signal);
+  const snapshot = await protocol.queryOfferStatuses(offers, signal, previous);
+  const { now, results } = snapshot;
   if (Math.abs(Date.now() - now) > 300_000) throw new Error("Stale Preprod index.");
   if (results.some(row => row.status === "available")) {
     // Historical sales and reservations remain valid even when Settings changes.
@@ -69,5 +71,5 @@ export async function readMarketStatus(
         terms.platformKeyHash !== active.terms.platformKeyHash)) result.status = "unknown";
     });
   }
-  return { now, results };
+  return snapshot;
 }

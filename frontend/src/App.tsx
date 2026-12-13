@@ -336,8 +336,8 @@ export function App() {
         <button className="secondary" type="button" onClick={() => void reconcile()} disabled={reconciling}>{reconciling ? "Checking…" : "Check confirmation"}</button>
       </section>}
 
-      {viewingOffer ? <OfferView key={linkVersion} market={market} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
-        : viewingReceipt ? <ReceiptView key={linkVersion} wallet={wallet} walletError={walletError} restoring={Boolean(session)} disabled={busy}
+      {viewingOffer ? <OfferView key={linkVersion} market={market} walletError={walletError} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
+        : viewingReceipt ? <ReceiptView key={linkVersion} context={shared} market={market} restoring={Boolean(session)} disabled={busy}
           close={(action, reservation) => void prepare(action, { reservation })} />
         : selling ? <Publish context={shared} market={market} />
         : profile ? <Profile context={shared} market={market} />

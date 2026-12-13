@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, CheckCircle2, ChevronRight, LockKeyhole, Undo2 } from "lucide-react";
+import { ArrowRight, Check, CheckCircle2, RefreshCw, ChevronRight, LockKeyhole, Undo2 } from "lucide-react";
 import type { SignedOffer } from "hold-and-sold-off-chain";
 import { Badge, CopyButton } from "./Icons";
 import { Avatar, Cards, type Market } from "./Marketplace";
+import { findPublicListing } from "./marketplaceClient";
 import { Photo } from "./Photos";
-import { Skeleton } from "./ui";
+import { Facts, Row, Skeleton } from "./ui";
 import { dateTime, tada } from "./links";
 
 const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -14,10 +15,7 @@ function price(amount: bigint) {
   return whole + "." + fraction.padEnd(2, "0");
 }
 
-function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, refresh }: {
-  offer: SignedOffer; checkedAt: number; checking: boolean; connected: boolean; disabled: boolean;
-  review(): void; refresh(): void;
-}) {
+function useAge(checkedAt: number) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const tick = () => { if (!document.hidden) setNow(Date.now()); };
@@ -25,10 +23,18 @@ function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, 
     document.addEventListener("visibilitychange", tick);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
   }, []);
+  const age = Math.max(0, Math.floor((now - checkedAt) / 1000));
+  return { now, age: age < 60 ? age + " s" : Math.floor(age / 60) + " min" };
+}
+
+function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, refresh }: {
+  offer: SignedOffer; checkedAt: number; checking: boolean; connected: boolean; disabled: boolean;
+  review(): void; refresh(): void;
+}) {
+  const { now, age } = useAge(checkedAt);
   const { expiresAtMs, reserveDurationMs } = offer.terms;
   const end = new Date(expiresAtMs);
   const minutes = Math.ceil((expiresAtMs - now) / 60_000);
-  const age = Math.max(0, Math.floor((now - checkedAt) / 1000));
   const day = end.toDateString() === new Date(now).toDateString() ? "today" :
     end.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   return <>
@@ -48,9 +54,61 @@ function OfferTiming({ offer, checkedAt, checking, connected, disabled, review, 
       </button>
       <div className="offer-checked" aria-busy={checking}>
         {checking ? <span role="status">Checking availability…</span> :
-          <span>Checked <span>on Preprod </span>{age < 60 ? age + " s" : Math.floor(age / 60) + " min"} ago</span>}
+          <span>Checked <span>on Preprod </span>{age} ago</span>}
         <button className="text-link" type="button" aria-label="Refresh availability"
           disabled={disabled || checking} onClick={refresh}>Refresh</button>
+      </div>
+    </div>
+  </>;
+}
+
+type Unavailable = "reserved" | "sold";
+type Participant = "buyer" | "seller";
+
+function OfferOutcome({ status, role, offer, shop, checkedAt, checking, disabled, refresh }: {
+  status: Unavailable; role?: Participant; offer: SignedOffer; shop?: string;
+  checkedAt: number; checking: boolean; disabled: boolean; refresh(): void;
+}) {
+  const { principalLovelace, feeLovelace, reserveDurationMs, sellerAddress } = offer.terms;
+  const { age } = useAge(checkedAt);
+  const sold = status === "sold";
+  const Icon = sold ? Check : LockKeyhole;
+  const title = sold ? role === "buyer" ? "You bought this item" : role === "seller" ? "You sold this item" : "Sold"
+    : role === "buyer" ? "Reserved for you" : role === "seller" ? "Your item is reserved" : "This item is reserved";
+  return <>
+    {role && <div className="offer-price">{price(principalLovelace)} <span>tADA</span></div>}
+    <section className={"offer-outcome " + status}>
+      <Icon aria-hidden="true" />
+      <div><h2>{title}</h2>
+        <p>{sold ? "Payment was confirmed on Preprod. This item can’t be reserved again."
+          : "This offer can’t accept another reservation while the current one is open."}
+          {role && <> <a href="/reservation">View purchases &amp; sales</a></>}</p>
+      </div>
+    </section>
+    <section className="offer-summary">
+      <div className="heading-row"><h2>Offer terms</h2><span className="tag green"><Check />Signature verified</span></div>
+      <Facts>
+        {role && <>
+          <Row label="Price">{price(principalLovelace)} tADA</Row>
+          <Row label="Seller fee">{price(feeLovelace)} tADA</Row>
+          <Row label="Seller receives" strong>{price(principalLovelace - feeLovelace)} tADA</Row>
+        </>}
+        <Row label="Reservation period">{reserveDurationMs / 60_000} min</Row>
+        <Row label="Offer link">{sold ? "Closed" : "In use"}</Row>
+        {role && <Row label="Network fee">Paid by the buyer</Row>}
+      </Facts>
+    </section>
+    {role && <div className="address offer-address">
+      <div className="heading-row"><strong>Signed payment address</strong>
+        <CopyButton label="Copy payment address" value={sellerAddress} /></div>
+      <code>{sellerAddress}</code>
+    </div>}
+    <div className="offer-actions outcome-actions">
+      <a className="button" href={shop ?? "/"}>{shop ? "See more from " + shop.slice(1) : "Browse marketplace"}</a>
+      <div className="offer-checked" aria-busy={checking}>
+        {checking ? <span role="status">Checking availability…</span> : <span>Checked {age} ago</span>}
+        <button className="secondary" type="button" aria-label="Refresh availability"
+          disabled={disabled || checking} onClick={refresh}><RefreshCw />Refresh<span> availability</span></button>
       </div>
     </div>
   </>;
@@ -86,8 +144,8 @@ export function OfferLoading() {
   </div>;
 }
 
-export function OfferPage({ market, offer, children, ...timing }: {
-  market: Market; offer: SignedOffer; children?: ReactNode;
+export function OfferPage({ market, offer, children, outcome, role, ...timing }: {
+  market: Market; offer: SignedOffer; children?: ReactNode; outcome?: Unavailable; role?: Participant;
   checkedAt: number; checking: boolean; connected: boolean; disabled: boolean;
   refresh(): void; review(): void;
 }) {
@@ -98,8 +156,8 @@ export function OfferPage({ market, offer, children, ...timing }: {
     if (reviewing) reviewPanel.current?.focus();
   }, [reviewing]);
   // An unlisted link must not be associated with a storefront by address alone.
-  const rows = market.snapshot?.listings.filter(row => row.profile.sellerAddress === terms.sellerAddress) ?? [];
-  const seller = rows.find(row => row.offer.offerId === offer.offerId)?.profile;
+  const rows = market.snapshot?.listings.filter(row => row.profile.showListings && row.profile.sellerAddress === terms.sellerAddress) ?? [];
+  const seller = findPublicListing(market.snapshot, offer)?.profile;
   const shop = seller && "/@" + seller.username;
   const more = rows.filter(row => row.offer.offerId !== offer.offerId &&
     (row.status === "available" || row.status === "reserved")).slice(0, 3);
@@ -113,14 +171,15 @@ export function OfferPage({ market, offer, children, ...timing }: {
       <div>
         <div className="offer-image">
           <Photo image={offer.image} fragment={location.hash} deferDetail={!reviewing} title={"Photo of " + terms.title} />
-          <Badge status="available" />
+          <Badge status={outcome ?? "available"} />
           <CopyButton value={location.origin + "/offer" + location.hash} label="Share offer" share iconOnly />
         </div>
         <small className="offer-caption">The seller included a signed thumbnail in the offer link.</small>
       </div>
       <div className="offer-info">
         <h1 className="offer-heading">{terms.title}</h1>
-        {reviewing ? <div ref={reviewPanel} tabIndex={-1} className="offer-terms">{children}</div> : <>
+        {outcome ? <OfferOutcome offer={offer} status={outcome} role={role} shop={shop} {...timing} /> :
+          reviewing ? <div ref={reviewPanel} tabIndex={-1} className="offer-terms">{children}</div> : <>
           <div className="offer-price">{price(terms.principalLovelace)} <span>tADA</span></div>
           <OfferTiming offer={offer} {...timing} />
           <ReservationGuide offer={offer} />
@@ -130,7 +189,7 @@ export function OfferPage({ market, offer, children, ...timing }: {
           <div><strong>{seller.displayName}</strong>
             <small>@{seller.username}{seller.area && " · " + seller.area} · {rows.filter(row => row.status === "sold").length} sold
               {" · "}{rows.filter(row => row.status === "available").length} for sale</small>
-            <small>Signed by <code>{terms.sellerAddress.slice(0, 14)}…{terms.sellerAddress.slice(-5)}</code></small>
+            {(!outcome || role) && <small>Signed by <code>{terms.sellerAddress.slice(0, 14)}…{terms.sellerAddress.slice(-5)}</code></small>}
           </div>
           <ChevronRight />
         </a>}

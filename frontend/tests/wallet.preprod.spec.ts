@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { createPreprodProxyProvider, HoldAndSold } from "hold-and-sold-off-chain";
+import { createPreprodProxyProvider, HoldAndSold, verifySignedOffer } from "hold-and-sold-off-chain";
+import { reservationLedger } from "./reservationLedger";
 import { holdAndSoldFixtureV1 } from "hold-and-sold-off-chain/fixture";
 import { blake2b } from "@noble/hashes/blake2b";
 import { encode } from "cborg";
@@ -634,8 +635,10 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await expect(buyer.getByText(/30 tADA/)).toHaveCount(0);
     await expect(buyer.getByRole("button", { name: /Prepare (payment release|refund)/ })).toHaveCount(0);
     await buyer.goto(link);
-    await expect(buyer.getByRole("heading", { name: "Reserved" })).toBeVisible();
-    await expect(buyer.getByText("Film camera")).toHaveCount(0);
+    await expect(buyer.locator(".offer-image .badge")).toHaveText("Reserved");
+    await expect(buyer.getByRole("heading", { name: "Film camera" })).toBeVisible();
+    await expect(buyer.locator(".offer-price, .offer-address, .offer-seller")).toHaveCount(0);
+    await expect(buyer.locator(".offer-info")).not.toContainText(/tADA|addr_test|Seller fee/);
     await expect(buyer.getByRole("button", { name: "Review terms" })).toHaveCount(0);
     expect(await signatureRequests(buyer)).toBe(0);
     expect(submissions).toHaveLength(1);
@@ -903,5 +906,244 @@ test("profile publication and edits open one dismissible notice linked to the sa
       await expect(page.getByRole("heading", { name: "Test seller" })).toBeVisible();
     }
     expect(writes).toBe(index + 1);
+  }
+});
+
+const secondParty = serializeAddressObj(pubKeyAddress("47".repeat(28)), 0);
+const previousId = "41".repeat(32);
+
+test("relist a historical refund with only its price and keep the new link on reload", async ({ page }) => {
+  test.setTimeout(100_000);
+  await indexer(page, 200, 1, 5_000_000);
+  const seller = await injectWallet(page);
+  const ledger = await reservationLedger(page, seller, secondParty, previousId);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/reservation");
+  await connect(page);
+  await page.getByRole("button", { name: "View receipt" }).click();
+  const receipt = await page.getByLabel("Verified receipt link").inputValue();
+  const relist = page.getByRole("button", { name: "Relist item" });
+  await relist.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Relist item" });
+  await expect(dialog.getByLabel("Title")).toHaveValue("");
+  await expect(dialog.getByLabel("Price in tADA")).toHaveValue("50");
+  await expect(dialog.getByLabel("Reservation period")).toHaveValue("");
+  await expect(dialog.locator(".summary .facts dd").last()).toHaveText("Choose a period");
+  await expect(dialog.getByText("5 tADA", { exact: true })).toBeVisible();
+  await dialog.getByLabel("Title").fill("Second chance");
+  await dialog.getByLabel("Reservation period").selectOption("5");
+  await dialog.getByLabel("Item photo").setInputFiles({ name: "photo.webp", mimeType: "image/webp", buffer: thumbnail });
+  await dialog.getByRole("button", { name: "Review new offer" }).click();
+  expect(await signatureRequests(page)).toBe(0);
+  const sign = dialog.getByRole("button", { name: "Sign and create link" });
+  await sign.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  const link = dialog.getByLabel("Signed offer link");
+  await expect(link).toHaveValue(/\/offer#hs1=/);
+  const value = await link.inputValue();
+  const next = await verifySignedOffer(new URL(value).hash, { network: "preprod", settingsPolicyId: policyId });
+  expect(next.offerId).not.toBe(previousId);
+  expect(next.terms).toMatchObject({ title: "Second chance", principalLovelace: 50_000_000n, feeLovelace: 5_000_000n,
+    reserveDurationMs: 300_000, sellerAddress: seller });
+  expect(next.terms.expiresAtMs).toBeGreaterThan(Date.now() + 3_400_000);
+  expect(await signatureRequests(page)).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(relist).toBeFocused();
+  await expect(page.getByLabel("Verified receipt link")).toHaveValue(receipt);
+  await page.reload();
+  await relist.click();
+  await expect(dialog.getByLabel("Current offer link")).toHaveValue(value);
+  await expect(dialog.getByRole("button", { name: /Sign/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  ledger.states.push("reserved");
+  await relist.click();
+  await expect(dialog.getByText(/another reservation/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  ledger.states[1] = "released";
+  await relist.click();
+  await expect(dialog.getByText(/already sold/)).toBeVisible();
+  expect(await signatureRequests(page)).toBe(0);
+});
+
+test("relist checks the seller again and stops when a second reservation appeared before signing", async ({ page }) => {
+  await indexer(page);
+  const seller = await injectWallet(page, { reject: true });
+  const ledger = await reservationLedger(page, seller, secondParty, previousId);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto(ledger.receipt);
+  await connect(page);
+  const relist = page.getByRole("button", { name: "Relist item" });
+  await relist.click();
+  const dialog = page.getByRole("dialog", { name: "Relist item" });
+  await dialog.getByLabel("Title").fill("Film camera");
+  await dialog.getByLabel("Reservation period").selectOption("15");
+  await dialog.getByLabel("Item photo").setInputFiles({ name: "camera.webp", mimeType: "image/webp", buffer: thumbnail });
+  await dialog.getByRole("button", { name: "Review new offer" }).click();
+  const sign = dialog.getByRole("button", { name: "Sign and create link" });
+  await sign.click();
+  await expect(dialog.getByRole("alert")).toContainText("rejected");
+  await expect(dialog.getByLabel("Signed offer link")).toHaveCount(0);
+  ledger.states.push("reserved");
+  await sign.click();
+  await expect(dialog.getByText(/another reservation/)).toBeVisible();
+  expect(await signatureRequests(page)).toBe(1);
+  await page.keyboard.press("Escape");
+  ledger.states.pop();
+  await relist.click();
+  await expect(dialog.getByLabel("Price in tADA")).toHaveValue("50");
+  await changeAccount(page);
+  await expect(dialog).toHaveCount(0);
+  await expect(relist).toHaveCount(0);
+  await expect(page.getByLabel("Verified receipt link")).toHaveCount(0);
+});
+
+test("relist a signed item only after expiry and retry publishing the same new offer", async ({ page }) => {
+  test.setTimeout(110_000);
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  const profile = { sellerAddress, username: "shop.test", displayName: "Morgan", showListings: true, createdAtMs: Date.now() };
+  let writingOldOffer = true;
+  await page.route("**/api/cardano/preprod/blocks/latest", route => writingOldOffer
+    ? route.fulfill({ json: { time: Math.floor(Date.now() / 1000) - 7200 } }) : route.fallback());
+  const writes: string[] = [];
+  let reads = 0;
+  await page.route("**/api/marketplace*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has("image")) {
+      reads++;
+      if (reads === 1) return route.fulfill({ status: 404 });
+      const photoRef = createHash("sha256").update(thumbnail).digest("hex") + ".webp";
+      expect(route.request().postDataJSON()).toEqual({ capability: expect.any(String) });
+      return route.fulfill({ body: thumbnail, contentType: "image/webp", headers: { "X-Photo-Ref": photoRef } });
+    }
+    if (query.has("seller")) return route.fulfill({ json: { revision: 1, issuedAtMs: Date.now() } });
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      expect(body).toMatchObject({ sellerAddress, action: "publish", data: { previousOfferId: original.offerId } });
+      writes.push(body.fragment);
+      return writes.length === 1 ? route.fulfill({ status: 503, json: { message: "Try again." } })
+        : route.fulfill({ json: {} });
+    }
+    return route.fulfill({ json: { profiles: [profile], listings: [] } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const old = new URL(await page.getByLabel("Signed offer link").inputValue()).hash;
+  writingOldOffer = false;
+  const original = await verifySignedOffer(old, { network: "preprod", settingsPolicyId: policyId });
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, original.offerId, 30_000_000);
+  await page.goto(ledger.receipt);
+  await page.getByRole("button", { name: "Relist item" }).click();
+  const dialog = page.getByRole("dialog", { name: "Relist item" });
+  await expect(dialog.getByLabel("Title")).toHaveValue("Film camera");
+  await expect(dialog.getByLabel("Reservation period")).toHaveValue("15");
+  await expect(dialog.getByText(/Using the signed thumbnail/)).toBeVisible();
+  await expect(dialog.getByRole("switch")).not.toBeChecked();
+  expect(reads).toBe(1);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Relist item" }).click();
+  await expect(dialog.getByText("Using the previous listing photo.")).toBeVisible();
+  await expect(dialog.getByRole("switch")).not.toBeChecked();
+  expect(writes).toHaveLength(0);
+  await dialog.getByRole("switch").check();
+  await dialog.getByLabel("Title").fill("Camera with case");
+  await dialog.getByRole("button", { name: "Review new offer" }).click();
+  await dialog.getByRole("button", { name: "Sign and publish listing" }).click();
+  const notice = page.getByRole("dialog", { name: "Marketplace" });
+  await expect(notice.getByRole("alert")).toContainText("Public listing not confirmed");
+  await notice.getByRole("button", { name: "Close" }).click();
+  const fresh = new URL(await dialog.getByLabel("Signed offer link").inputValue()).hash;
+  expect(fresh).not.toBe(old);
+  await dialog.getByRole("button", { name: "Sign and retry publication" }).click();
+  await expect(notice.getByText("Listing published.")).toBeVisible();
+  expect(writes).toEqual([fresh, fresh]);
+  expect(reads).toBe(2);
+  expect(await signatureRequests(page)).toBe(3);
+  const updated = await verifySignedOffer(fresh, { network: "preprod", settingsPolicyId: policyId });
+  expect(updated.terms.title).toBe("Camera with case");
+  expect(updated.terms.imageSha256).toBe(original.terms.imageSha256);
+  expect(updated.terms.nonce).not.toBe(original.terms.nonce);
+  expect(updated.terms.expiresAtMs).toBeGreaterThan(original.terms.expiresAtMs);
+});
+
+test("reserved and sold offers show only authorized details and never invite a second purchase", async ({ page, browser }) => {
+  test.setTimeout(145_000);
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const link = await page.getByLabel("Signed offer link").inputValue();
+  const fragment = new URL(link).hash;
+  const original = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: policyId });
+  const buyer = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await indexer(buyer);
+    const buyerAddress = await injectWallet(buyer);
+    const profile = { sellerAddress, username: "shop.test", displayName: "Morgan", createdAtMs: Date.now(), showListings: true };
+    let published = false;
+    await buyer.route("**/api/marketplace*", route => route.fulfill({ json: {
+      profiles: [profile], listings: published ? [{ sellerAddress, fragment, status: "available", publishedAtMs: Date.now() }] : [],
+    } }));
+    const sellerHistory = await reservationLedger(page, sellerAddress, buyerAddress, original.offerId, 30_000_000);
+    await page.goto(sellerHistory.receipt);
+    await page.getByRole("button", { name: "Relist item" }).click();
+    await expect(page.getByLabel("Current offer link")).toHaveValue(link);
+    expect(await signatureRequests(page)).toBe(0);
+    await page.keyboard.press("Escape");
+    for (const state of ["reserved", "refundable", "unknown", "released"] as const) {
+      sellerHistory.states = [state];
+      await page.getByRole("button", { name: "Refresh status" }).click();
+      const expected = { reserved: "Reservation confirmed", refundable: "Reservation expired",
+        released: "Payment confirmed", unknown: "Output spent" };
+      await expect(page.getByText(expected[state], { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Relist item" })).toHaveCount(0);
+    }
+    await page.goto(link);
+    await expect(page.getByRole("heading", { name: "You sold this item" })).toBeVisible();
+    await expect(page.locator(".offer-address code")).toHaveText(sellerAddress);
+    const history = await reservationLedger(buyer, sellerAddress, buyerAddress, original.offerId, 30_000_000);
+    history.states = ["reserved"];
+    await buyer.goto(link);
+    const badge = buyer.locator(".offer-image .badge");
+    await expect(badge).toHaveText("Reserved");
+    await expect(buyer.getByRole("heading", { name: "Film camera" })).toBeVisible();
+    await expect(buyer.locator(".offer-seller")).toHaveCount(0);
+    const protectedDetails = buyer.locator(".offer-address, .offer-price, .offer-terms, .offer-page code");
+    await expect(protectedDetails).toHaveCount(0);
+    await expect(buyer.locator(".offer-info")).not.toContainText(/tADA|addr_test|Seller fee/);
+    await connect(buyer);
+    await expect(buyer.getByRole("heading", { name: "Reserved for you" })).toBeVisible();
+    await expect(buyer.locator(".offer-address code")).toHaveText(sellerAddress);
+    await expect(buyer.getByRole("button", { name: /reserve|prepare/i })).toHaveCount(0);
+    published = true;
+    history.states = ["released"];
+    await buyer.getByRole("button", { name: "Refresh availability" }).click();
+    await expect(badge).toHaveText("Sold");
+    await expect(buyer.getByRole("heading", { name: "You bought this item" })).toBeVisible();
+    await expect(buyer.locator(".offer-seller")).toHaveAttribute("href", "/@shop.test");
+    await expect(buyer.getByRole("button", { name: /reserve|prepare/i })).toHaveCount(0);
+    history.states = ["refunded"];
+    await buyer.goto(history.receipt);
+    await expect(buyer.getByText("Refund confirmed", { exact: true })).toBeVisible();
+    await expect(buyer.getByRole("button", { name: "Relist item" })).toHaveCount(0);
+    history.states = ["released"];
+    await buyer.goto(link);
+    await expect(buyer.getByRole("heading", { name: "You bought this item" })).toBeVisible();
+    await changeAccount(buyer);
+    await expect(protectedDetails).toHaveCount(0);
+    await expect(buyer.locator(".offer-info")).not.toContainText(/tADA|addr_test|Seller fee/);
+    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+    await connect(buyer);
+    await expect(badge).toHaveText("Sold");
+    await expect(protectedDetails).toHaveCount(0);
+    history.states = ["refunded"];
+    await buyer.goto(history.receipt);
+    await expect(buyer.getByText("Reservation closed without a sale")).toBeVisible();
+    await expect(buyer.getByRole("button", { name: "Relist item" })).toHaveCount(0);
+  } finally {
+    await buyer.close();
   }
 });

@@ -6,7 +6,11 @@ const keys = {
 };
 type View = keyof typeof keys;
 
-export function clearReservationLayouts() {
+// A pending resize can run after disconnect but before React removes the old panel.
+let layoutSession: symbol | undefined = Symbol();
+
+export function resetReservationLayouts(connected: boolean) {
+  layoutSession = connected ? Symbol() : undefined;
   try {
     for (const key of Object.values(keys)) sessionStorage.removeItem(key);
   } catch {
@@ -31,13 +35,14 @@ export function readReservationLayout(view: View): (number | undefined)[][] {
 
 export function useReservationLayout<T extends HTMLElement>(view: View, ready: boolean) {
   const panel = useRef<T>(null);
+  const session = layoutSession;
   useLayoutEffect(() => {
     const root = panel.current;
-    if (!ready || !root) return;
+    if (!ready || !root || !session) return;
     const sections = Array.from(root.querySelectorAll(":scope > section"));
     const selector = view === "history" ? ".reservation-item" : ":scope > :not(h2)";
     const measure = () => {
-      if (root !== panel.current || !root.isConnected || sections.length !== 2) return;
+      if (session !== layoutSession || root !== panel.current || !root.isConnected || sections.length !== 2) return;
       const groups = sections.map(section =>
         Array.from(section.querySelectorAll(selector)).slice(0, 100).map(el => el.getBoundingClientRect().height));
       try {
@@ -50,6 +55,6 @@ export function useReservationLayout<T extends HTMLElement>(view: View, ready: b
     const observer = new ResizeObserver(measure);
     for (const section of sections) observer.observe(section);
     return () => observer.disconnect();
-  }, [view, ready]);
+  }, [view, ready, session]);
   return panel;
 }

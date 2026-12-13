@@ -655,3 +655,54 @@ dialog::backdrop { background: #0b244080; }
   .offer-times dt, .offer-times small { font-size: 11px; }
   .offer-review { font-size: 15px; }
 }
+
+.offer-image .reserved, .offer-outcome.reserved svg { color: white; background: var(--navy); }
+.offer-image .sold, .offer-outcome.sold svg { color: white; background: var(--green); }
+.offer-outcome { display: flex; align-items: start; gap: 12px; border-radius: 14px; padding: 14px 16px; font-size: 13px; }
+.offer-outcome svg { width: 40px; height: 40px; padding: 11px; border-radius: 12px; }
+.offer-outcome h2 { font-size: 16px; margin-bottom: 4px; }
+.offer-outcome a { color: inherit; text-decoration: underline; }
+.offer-summary { border-radius: 14px; background: white; border: 1px solid var(--line); }
+.offer-summary .heading-row { padding: 12px 14px; border-bottom: 1px solid var(--raised); }
+.offer-summary h2 { font-size: 15px; }
+.offer-summary .tag { gap: 4px; }
+.offer-summary .tag svg { width: 12px; height: 12px; }
+.offer-summary .facts { background: transparent; padding: 0; }
+.offer-summary .facts div { padding-inline: 14px; }
+.offer-summary .facts div + div { border-color: var(--raised); }
+.offer-address { font-size: 13px; }
+.outcome-actions .button { min-width: 0; overflow-wrap: anywhere; }
+@media (min-width: 700px) {
+  .outcome-actions { flex-flow: row wrap; align-items: center; }
+  .outcome-actions .button, .outcome-actions button { min-height: 46px; }
+  .outcome-actions .offer-checked { font-size: 12px; flex-wrap: wrap; justify-content: start; }
+  .outcome-actions .offer-checked::before { display: none; }
+  .outcome-actions button { order: -1; gap: 0; }
+  .outcome-actions button svg { margin-right: 7px; }
+  .outcome-actions button span { margin-left: .25em; }
+}
+@media (max-width: 699px) {
+  .outcome-actions .button { min-height: 52px; font-size: 16px; }
+  .outcome-actions button { min-height: 32px; padding: 0 2px; border: none; color: var(--blue); font-size: 12px; }
+  .outcome-actions button svg, .outcome-actions button span { display: none; }
+  .outcome-actions .offer-checked { margin-top: -4px; }
+  .offer-summary .heading-row { gap: 6px; }
+}
+
+.receipt-layout .facts dt { overflow-wrap: normal; }
+.relist-button { margin-left: auto; }
+.relist-dialog { padding: 0; max-height: 92dvh; overscroll-behavior: contain; }
+.relist-dialog.editing { width: min(1080px, calc(100% - 28px)); background: var(--bg); }
+.relist-dialog > .form { padding: 0 20px 20px; }
+.relist-dialog > .form > .heading-row {
+  position: sticky; top: 0; z-index: 1; padding: 14px 20px; margin-inline: -20px;
+  border-bottom: 1px solid var(--line); background: white;
+}
+.relist-dialog .panel { scroll-margin-top: 80px; }
+.relist-dialog :is(button, input, select) { scroll-margin-top: 80px; }
+@media (max-width: 699px) {
+  .relist-dialog.editing { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; }
+  .relist-dialog > .form { padding: 0 10px calc(12px + env(safe-area-inset-bottom)); }
+  .relist-dialog > .form > .heading-row { margin-inline: -10px; padding: 10px 16px; }
+  .buttons:has(.relist-button) > button { flex: none; padding-inline: 10px; }
+}

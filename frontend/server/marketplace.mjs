@@ -59,7 +59,9 @@ async function verify(command, origin, { protocol, settings }) {
     (action === "create" || action === "unlisted") === (revision === 0), "Invalid action or profile revision.");
   validateAddress(protocol, sellerAddress);
   if (action === "publish" || action === "unlisted") {
-    shape(data, ["offerId", "accessHash", "photoRef"]);
+    shape(data, ["offerId", "accessHash", "photoRef", "previousOfferId"]);
+    requireValue(data.previousOfferId === undefined || (typeof data.previousOfferId === "string" &&
+      digestPattern.test(data.previousOfferId) && data.previousOfferId !== data.offerId));
     requireValue([data.offerId, data.accessHash].every(hash => typeof hash === "string" && digestPattern.test(hash)) &&
       typeof data.photoRef === "string" && photoRefPattern.test(data.photoRef));
   } else validateProfile(data);
@@ -94,6 +96,7 @@ async function parseSnapshot(raw, config) {
   const owners = new Set();
   const handles = new Set();
   const ids = new Set();
+  const relisted = new Set();
   for (const { command, origin, createdAtMs, revision } of db.profiles) {
     const { sellerAddress, data } = command;
     await verify(command, origin, config);
@@ -109,6 +112,11 @@ async function parseSnapshot(raw, config) {
     if ((command.action !== "unlisted" && (command.action !== "publish" || !owners.has(command.sellerAddress))) ||
       ids.has(command.data.offerId) || !Number.isSafeInteger(publishedAtMs)) throw new Error("Invalid stored listing.");
     ids.add(command.data.offerId);
+    if (command.data.previousOfferId) {
+      const source = command.sellerAddress + "/" + command.data.previousOfferId;
+      if (relisted.has(source)) throw new Error("Duplicate relist.");
+      relisted.add(source);
+    }
   }
   return db;
 }
@@ -139,11 +147,10 @@ async function overview(db, config) {
   try { ({ results } = await config.status(verified.map(row => row.offer))); }
   catch { results = []; }
   const listings = verified.map(({ command, publishedAtMs, offer, fragment }, i) => {
-    const { status = "unknown", reservedUntilMs } = results[i] ?? {};
+    const { status = "unknown" } = results[i] ?? {};
     return {
       sellerAddress: command.sellerAddress, fragment, publishedAtMs,
       status: status === "available" && offer.terms.expiresAtMs <= Date.now() ? "expired" : status,
-      ...(status === "reserved" && reservedUntilMs ? { reservedUntilMs } : {}),
     };
   });
   return { profiles, listings };
@@ -165,20 +172,21 @@ async function authorizeRead(db, input, images) {
   return readPhoto(command, images);
 }
 
-async function saveUpload(command, file, fragment, config) {
+async function saveUpload(command, file, fragment, config, reuse = false) {
   requireValue(config.images, storageError, 503);
   const avatar = fragment === undefined;
   const bytes = await validateUpload(command, file, config, avatar);
   requireValue(bytes, "Check the optimized photo, format, dimensions and signed hash.");
-  try { await writePhotos(command, bytes, fragment, config.images); }
+  try { await writePhotos(command, bytes, fragment, config.images, reuse); }
   catch { throw new Invalid(503, storageError); }
 }
 
 async function apply(db, input, origin, config) {
   requireValue(input && typeof input === "object");
-  const { file, fragment, ...command } = input;
+  const { file, fragment, previousFragment, ...command } = input;
   await verify(command, origin, config);
   const { action, data, sellerAddress, revision, issuedAtMs } = command;
+  requireValue(previousFragment === undefined || data.previousOfferId);
   const now = Date.now();
   requireValue(issuedAtMs <= now + 10_000 && now - issuedAtMs < 300_000, "This request expired. Review it again.", 409);
   const owner = db.profiles.find(row => row.command.sellerAddress === sellerAddress);
@@ -203,9 +211,32 @@ async function apply(db, input, origin, config) {
   if (action === "publish") requireValue(owner?.command.data.showListings, "Enable marketplace listings in your public profile.", 409);
   requireValue(!db.listings.some(row => row.command.data.offerId === offer.offerId), "This offer was already saved.", 409);
   requireValue(offer.terms.expiresAtMs > now, "This offer has expired.", 409);
-  const state = await config.status([offer]).catch(() => undefined);
+  let previous;
+  let reuse = false;
+  if (data.previousOfferId) {
+    requireValue(!db.listings.some(row => row.command.sellerAddress === sellerAddress &&
+      row.command.data.previousOfferId === data.previousOfferId), "This item was already relisted.", 409);
+    const source = db.listings.find(row => row.command.sellerAddress === sellerAddress &&
+      row.command.data.offerId === data.previousOfferId)?.command;
+    // The source link is transient, even when the new listing is public.
+    let original;
+    if (previousFragment !== undefined) {
+      try {
+        original = await config.protocol.verifySignedOffer(previousFragment, {
+          network: "preprod", settingsPolicyId: config.settings.policyId,
+        });
+      } catch { throw new Invalid(400, "Check the original signed offer."); }
+      requireValue(original.offerId === data.previousOfferId && original.terms.sellerAddress === sellerAddress,
+        "The original offer does not match the signed consent.", 403);
+      requireValue(original.terms.expiresAtMs <= now, "The original offer is still active.", 409);
+    }
+    previous = { offerId: data.previousOfferId, sellerAddress, original };
+    reuse = source?.data.photoRef === data.photoRef;
+  }
+  const state = await config.status([offer], previous).catch(() => undefined);
   const status = state?.results[0]?.status;
   requireValue(status && status !== "unknown", "Could not verify Preprod. Keep your offer link and try again.", 503);
+  requireValue(!previous || state.canRelist === true, "Refresh the receipt. The original offer cannot be relisted.", 409);
   requireValue(status === "available" && offer.terms.expiresAtMs <= state.now + hour &&
     offer.terms.expiresAtMs > Date.now(), "This offer is no longer available or has an invalid expiry.", 409);
   requireValue(config.images, storageError, 503);
@@ -213,7 +244,7 @@ async function apply(db, input, origin, config) {
     try { await config.images.validate(offer.image.bytes, offer.image.mime, false); }
     catch { throw new Invalid(400, "The signed thumbnail could not be decoded."); }
   }
-  await saveUpload(command, file, fragment, config);
+  await saveUpload(command, file, fragment, config, reuse);
   if (action === "publish") owner.revision++;
   db.listings.unshift({ command, origin, publishedAtMs: now });
   return { published: action === "publish" };

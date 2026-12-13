@@ -50,6 +50,8 @@ export type Receipt = {
   closingTxHash?: string;
 };
 
+export type PreviousOffer = { offerId: string; sellerAddress: string; original?: SignedOffer };
+
 type Deployment = {
   network: TestNetwork;
   clock: NetworkInput;
@@ -152,7 +154,10 @@ export class HoldAndSold {
   }
 
   /** One consistent history scan for the catalog, with no buyer or receipt data in the result. */
-  async queryOfferStatuses(offers: readonly SignedOffer[], signal?: AbortSignal) {
+  async queryOfferStatuses(
+    offers: readonly SignedOffer[], signal?: AbortSignal,
+    previous?: PreviousOffer,
+  ) {
     const byId = new Map(offers.map(offer => [offer.offerId, offer.terms]));
     for (const { terms } of offers) {
       if (terms.network !== this.deployment.network || terms.settingsPolicyId !== this.deployment.settings.policyId) {
@@ -160,6 +165,7 @@ export class HoldAndSold {
       }
     }
     const { entries, now } = await this.history(datum => {
+      if (previous && datum.offerId === previous.offerId && datum.seller === previous.sellerAddress) return true;
       const terms = byId.get(datum.offerId);
       return !!terms && datum.seller === terms.sellerAddress && datum.principalLovelace === terms.principalLovelace &&
         datum.feeLovelace === terms.feeLovelace && datum.platformKeyHash === terms.platformKeyHash;
@@ -172,7 +178,27 @@ export class HoldAndSold {
       if (rows.some(item => item.state !== "refunded")) return { status: "unknown" };
       return { status: now >= terms.expiresAtMs ? "expired" : "available" };
     });
-    return { now, results };
+    if (!previous) return { now, results };
+
+    // Check both generations in one index snapshot. Never return the previous buyer or receipt.
+    const prior = entries.filter(({ datum }) => datum.offerId === previous.offerId && datum.seller === previous.sellerAddress);
+    const first = prior.at(-1);
+    const denied = { now, results, canRelist: false };
+    if (!first || offers.length !== 1 || offers[0].terms.sellerAddress !== previous.sellerAddress ||
+        entries.some(row => row.datum.offerId === offers[0].offerId)) return denied;
+    const { original } = previous;
+    if (original && (original.offerId !== previous.offerId || original.terms.sellerAddress !== previous.sellerAddress ||
+        original.terms.network !== this.deployment.network ||
+        original.terms.settingsPolicyId !== this.deployment.settings.policyId)) return denied;
+
+    // A missing envelope cannot prove expiry until the full acceptance window has elapsed.
+    const expiry = original?.terms.expiresAtMs ?? first.createdAtMs + 3_600_000;
+    const terms = original?.terms ?? first.datum;
+    const canRelist = now >= expiry && prior.every(({ state, datum, closingTxHash }) =>
+      state === "refunded" && closingTxHash && !samePaymentKey(datum.buyer, datum.seller) &&
+      datum.principalLovelace === terms.principalLovelace && datum.feeLovelace === terms.feeLovelace &&
+      datum.platformKeyHash === terms.platformKeyHash);
+    return { now, results, canRelist };
   }
 
   async buildReserve(fragment: string, payer: PayerSnapshotInput): Promise<UnsignedReservationTx> {

@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { SignedOffer } from "hold-and-sold-off-chain";
 import { imageSource } from "./photo";
-import { accountId } from "./walletSession";
+import { accountId, sellerLinkPrefix } from "./walletSession";
 import type { ConnectedWallet } from "./wallet";
 
 type Preview = { title: string; photo: string };
@@ -12,8 +12,11 @@ function key(id: string, wallet: ConnectedWallet) {
 }
 
 // Keep only presentation data from a verified offer. Payment data always comes from the ledger.
-export function rememberListing({ offerId, terms, image }: SignedOffer, wallet: ConnectedWallet) {
+export function rememberListing({ offerId, terms, image }: SignedOffer, wallet: ConnectedWallet, fragment?: string) {
   if (__FIXTURE_MODE__) return;
+  if (fragment && terms.sellerAddress === wallet.address) {
+    rememberSellerLink(wallet, offerId, fragment);
+  }
   try {
     localStorage.setItem(key(offerId, wallet), JSON.stringify({ title: terms.title, photo: imageSource(image) }));
   } catch {
@@ -31,4 +34,13 @@ export function listingPreview(offerId: string, wallet: ConnectedWallet): Previe
   } catch {
     // Missing and invalid local previews use the same fallback.
   }
+}
+
+// Only the seller's tab needs the full signed link. Verify it again before using it.
+export function rememberSellerLink(wallet: ConnectedWallet, id: string, fragment: string) {
+  try { sessionStorage.setItem(sellerLinkPrefix + key(id, wallet), fragment); } catch { /* Optional for private browsing. */ }
+}
+
+export function sellerLink(wallet: ConnectedWallet, id: string) {
+  try { return sessionStorage.getItem(sellerLinkPrefix + key(id, wallet)) ?? undefined; } catch { return undefined; }
 }

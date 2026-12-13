@@ -25,7 +25,7 @@ export function marketplaceRelay(root, settings, apiKey, mode) {
       });
       const protocol = await import(runtime);
       const response = await marketplace(request, {
-        protocol, store, images, settings, status: offers => protocol.readMarketStatus(offers, settings, apiKey),
+        protocol, store, images, settings, status: (offers, previous) => protocol.readMarketStatus(offers, settings, apiKey, fetch, previous),
       });
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(Buffer.from(await response.arrayBuffer()));

@@ -9,6 +9,7 @@ import {
   encodeOfferFragment, imageHash, offerPayloadHex, ProtocolError,
   type FeeTerms, type OfferStatus, type OfferImage, type OfferTerms, type Receipt, type ReservationQuery, type SignedOffer,
 } from "hold-and-sold-off-chain";
+import { RelistItem, type RelistDraft } from "./Relist";
 import { rememberListing } from "./listingPreview";
 import { readReservationLayout, useReservationLayout } from "./reservationLayout";
 import { WalletReservations } from "./WalletReservations";
@@ -19,7 +20,7 @@ import { chain, chainTime, checkWalletFunds, currentTerms, indexedFee, preprodPa
 import { fixture } from "./fixture";
 import { preparePhoto, photoInfo, type PreparedPhoto } from "./photo";
 import { humanError, statuses } from "./status";
-import { canClose, ownsAddress, signOffer, type ConnectedWallet } from "./wallet";
+import { canClose, checkIdentity, ownsAddress, signOffer, type ConnectedWallet } from "./wallet";
 
 const errorLink = "Could not open the listing. Copy the entire link or ask the seller to share it again.";
 
@@ -32,11 +33,14 @@ function Terms({ principal, commission, duration }: { principal: bigint; commiss
     <Row label="Price">{tada(principal)}</Row>
     <Row label="Seller fee">{tada(commission)}</Row>
     <Row label="Seller receives" strong>{tada(principal - commission)}</Row>
-    {duration && <Row label="Reservation period">{duration / 60_000} min</Row>}
+    {duration !== undefined && <Row label="Reservation period">{duration ? duration / 60_000 + " min" : "Choose a period"}</Row>}
   </Facts>;
 }
 
-export function Publish({ context, market }: { context: WalletContext; market: Market }) {
+export function Publish({ context, market, relist }: { context: WalletContext; market: Market; relist?: RelistDraft }) {
+  const source = relist?.result;
+  const previous = source?.offer;
+  const minutes = (previous?.terms.reserveDurationMs ?? 0) / 60_000;
   const { snapshot, error: catalogError, retry } = market;
   const checkingProfile = context.restoring || Boolean(context.wallet && !snapshot && !catalogError);
   const profile = snapshot?.profiles.find(p => p.sellerAddress === context.wallet?.address);
@@ -49,10 +53,12 @@ export function Publish({ context, market }: { context: WalletContext; market: M
   const upload = useRef<AbortController | null>(null);
   useEffect(() => () => reader.current?.abort(), []);
   const publicOffer = Boolean(profile?.showListings && consent === profile.sellerAddress);
-  const [title, setTitle] = useState("");
-  const [price, setPrice] = useState("");
-  const [duration, setDuration] = useState(15);
-  const [photo, setPhoto] = useState<OfferImage>();
+  const [title, setTitle] = useState(previous?.terms.title ?? "");
+  const [price, setPrice] = useState(source ? tada(source.principalLovelace).split(" ")[0].replaceAll(",", "") : "");
+  const [duration, setDuration] = useState(relist ? minutes : 15);
+  const [photo, setPhoto] = useState<OfferImage | undefined>(previous?.image);
+  const detail = presentation ?? relist?.photo ?? photo;
+  const [reviewing, setReviewing] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
@@ -77,10 +83,14 @@ export function Publish({ context, market }: { context: WalletContext; market: M
     setLink("");
     setConsent("");
     setUploaded(false);
-    return () => upload.current?.abort();
-  }, [context.wallet]);
+    return () => {
+      upload.current?.abort();
+      if (active.current || upload.current) context.setPublishing(false);
+    };
+  }, [context.wallet, context.setPublishing]);
 
   function editDraft() {
+    setReviewing(false);
     if (link) setConsent("");
     setLink("");
     setUploaded(false);
@@ -88,7 +98,7 @@ export function Publish({ context, market }: { context: WalletContext; market: M
   }
 
   async function sendPhoto(wallet: ConnectedWallet, fragment: string) {
-    if (!presentation || upload.current) return;
+    if (!detail || upload.current || uploaded || relist?.signal.aborted) return;
     const request = new AbortController();
     upload.current = request;
     setError("");
@@ -98,8 +108,8 @@ export function Publish({ context, market }: { context: WalletContext; market: M
     try {
       if (!wallet.api.cip142 && !active.current) await checkWalletFunds(wallet, context.selectedPreprod);
       request.signal.throwIfAborted();
-      if (publicOffer) await publishListing(wallet, fragment, presentation, request.signal);
-      else await saveUnlistedPhoto(wallet, fragment, presentation, request.signal);
+      const save = publicOffer ? publishListing : saveUnlistedPhoto;
+      await save(wallet, fragment, detail, request.signal, source?.previousOfferId, source?.fragment);
       request.signal.throwIfAborted();
       setUploaded(true);
       context.notify(publicOffer && profile ? {
@@ -110,7 +120,7 @@ export function Publish({ context, market }: { context: WalletContext; market: M
         action: { label: "Open listing", href: shareUrl(fragment, "/offer") },
       });
     } catch (failure) {
-      if (context.walletError(failure)) return;
+      if (relist?.signal.aborted || context.walletError(failure)) return;
       const status = publicOffer ? "Public listing not confirmed." : "Photo upload not confirmed.";
       const explanation = request.signal.aborted ? "Upload canceled." :
         failure instanceof Error ? failure.message : "Check the request in your wallet.";
@@ -120,7 +130,7 @@ export function Publish({ context, market }: { context: WalletContext; market: M
       });
     } finally {
       upload.current = null;
-      context.setPublishing(false);
+      if (!relist?.signal.aborted) context.setPublishing(false);
       setUploading(false);
       setWorking("");
     }
@@ -144,10 +154,18 @@ export function Publish({ context, market }: { context: WalletContext; market: M
       }
       if (!photo) throw new ProtocolError("invalid_offer", "Choose a photo for the listing.");
       const principalLovelace = toLovelace(price);
+      if (relist && !reviewing) {
+        if (principalLovelace <= terms.feeLovelace) {
+          throw new ProtocolError("invalid_offer", "The price must exceed the fee of " + tada(terms.feeLovelace) + ".");
+        }
+        setReviewing(true);
+        return;
+      }
       await preprodPayer(wallet, context.selectedPreprod);
       const effectiveTerms = await currentTerms();
       setTerms(effectiveTerms);
       if (effectiveTerms.feeLovelace !== terms.feeLovelace || effectiveTerms.platformKeyHash !== terms.platformKeyHash) {
+        setReviewing(false);
         throw new ProtocolError("terms_changed", "The fee or its recipient changed. Review the updated terms before signing.");
       }
       if (effectiveTerms.feeLovelace >= principalLovelace) {
@@ -159,23 +177,30 @@ export function Publish({ context, market }: { context: WalletContext; market: M
         expiresAtMs: await chainTime() + 60 * 60_000, reserveDurationMs: duration * 60_000,
         settingsPolicyId: __PREPROD_SETTINGS__.policyId, imageSha256: imageHash(photo),
       };
+      await relist?.recheck();
+      relist?.signal.throwIfAborted();
       setWorking("Signature requested. Review the terms in your wallet.");
       const bytes = offerPayloadHex(payload);
-      const signature = await signOffer(wallet, bytes);
+      const signature = await signOffer(wallet, bytes, relist?.signal);
       const fragment = encodeOfferFragment(signature, photo);
       const signed = await verifyOffer(fragment);
       if (offerPayloadHex(signed.terms) !== bytes) {
         throw new ProtocolError("invalid_signature", "The wallet signed different terms from those shown.");
       }
+      relist?.signal.throwIfAborted();
+      if (signed.offerId === source?.previousOfferId) {
+        throw new ProtocolError("invalid_offer", "The new offer must have a different ID.");
+      }
       setLink(shareUrl(fragment, "/offer"));
-      rememberListing(signed, wallet);
+      relist?.remember(fragment);
+      rememberListing(signed, wallet, fragment);
       if (publicOffer) await sendPhoto(wallet, fragment);
     } catch (failure) {
-      if (context.walletError(failure)) return;
+      if (relist?.signal.aborted || context.walletError(failure)) return;
       setError(humanError(failure, "Could not publish the listing. Check the photo, wallet and provider, then try again."));
     } finally {
       active.current = false;
-      context.setPublishing(false);
+      if (!relist?.signal.aborted) context.setPublishing(false);
       setWorking("");
     }
   }
@@ -194,18 +219,23 @@ export function Publish({ context, market }: { context: WalletContext; market: M
   </>;
 
   return <>
-    <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />
+    {relist ? <p className="muted">{previous
+      ? "Review the signed item details and current fee. Your previous receipt stays unchanged."
+      : "We recovered the price from the refund. Add a title and photo, then choose a new reservation period."}</p>
+      : <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />}
     <div className="columns">
       <form className="panel form" onSubmit={(event) => void publish(event)}>
-        <h2>Listing details</h2>
-        <fieldset disabled={Boolean(working)}>
+        <h2>{link && relist ? "New offer signed" : reviewing ? "Review new offer" : "Listing details"}</h2>
+        <fieldset disabled={Boolean(working || (relist && (link || reviewing)))}>
           <div><label htmlFor="title">Title</label>
           <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); editDraft(); }} placeholder="e.g. Film camera" /></div>
           <div className="two-fields">
             <div><label htmlFor="price">Price in tADA</label>
               <input id="price" inputMode="decimal" required value={price} onChange={(event) => { setPrice(event.target.value); editDraft(); }} placeholder="30" /></div>
             <div><label htmlFor="duration">Reservation period</label>
-              <select id="duration" value={duration} onChange={(event) => { setDuration(Number(event.target.value)); editDraft(); }}>
+              <select id="duration" required value={duration || ""} onChange={(event) => { setDuration(Number(event.target.value)); editDraft(); }}>
+                {!minutes && relist && <option value="" disabled>Choose a period</option>}
+                {minutes > 0 && minutes !== 5 && minutes !== 15 && <option value={minutes}>{minutes} minutes</option>}
                 <option value={15}>15 minutes</option><option value={5}>5 minutes</option>
               </select></div>
           </div>
@@ -232,10 +262,11 @@ export function Publish({ context, market }: { context: WalletContext; market: M
             }
           }} />
           <button type="button" className="secondary choose-image" disabled={processing} onClick={()=>picker.current?.click()}>
-            <Camera />{presentation ? "Change item photo" : "Choose a photo"}
+            <Camera />{photo ? "Change item photo" : "Choose a photo"}
           </button>
           {processing ? <small>Optimizing on your device… <button type="button" className="text-link" onClick={()=>reader.current?.abort()}>Cancel</button></small>
             : <small>{presentation ? photoInfo(presentation) + (uploaded ? " · Uploaded" : " · Local preview") :
+              photo ? (relist?.photo ? "Using the previous listing photo." : "Using the signed thumbnail. Choose a new photo for more detail.") :
               "JPEG, PNG or WebP up to 15 MB. We resize the photo on this device and strip camera metadata."}</small>}
           </div>
         </fieldset>
@@ -246,7 +277,7 @@ export function Publish({ context, market }: { context: WalletContext; market: M
               <span><Skeleton width="75%" height="1.45em" /><small><Skeleton width="48%" height="1.45em" /></small></span>
               <Skeleton width="44px" height="26px" />
             </div> : profile?.showListings ?
-              <Switch checked={publicOffer} disabled={Boolean(working)}
+              <Switch checked={publicOffer} disabled={Boolean(working || reviewing)}
                 onChange={checked => setConsent(checked ? profile.sellerAddress : "")}>
                 Publish on Marketplace
                 <small title={"@" + profile.username}>{publicOffer ? "Public" : "Unlisted"} · @{profile.username}</small>
@@ -272,22 +303,27 @@ export function Publish({ context, market }: { context: WalletContext; market: M
         {terms && estimatedPrice > terms.feeLovelace && <div className="mobile-terms">
           Seller fee on sale · {tada(terms.feeLovelace)}<strong>You receive {tada(estimatedPrice - terms.feeLovelace)}</strong>
         </div>}
+        {relist && reviewing && !link && <>
+          <p className="notice">{publicOffer ? "Public · Publish on Marketplace after a second signature." :
+            "Unlisted · Anyone with the new link can view and forward it."} The new offer expires one hour after creation.</p>
+          <button type="button" className="secondary" disabled={Boolean(working)} onClick={() => setReviewing(false)}>Edit details</button>
+        </>}
         {!link && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && !terms))}>
-          {context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
+          {relist && !reviewing ? "Review new offer" : context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
         </button>}
         {link && <>
-          {!uploaded && presentation && !working && <div className="photo-action">
+          {!uploaded && (presentation || relist?.photo || publicOffer) && !working && <div className="photo-action">
             <p>{publicOffer ? "Check your storefront before retrying publication." : "The link already works with its thumbnail. Add the optimized photo without listing it in search."}</p>
             <button className="secondary" type="button" disabled={processing} onClick={()=>{
               if (context.wallet) void sendPhoto(context.wallet, new URL(link).hash);
             }}>{publicOffer ? "Sign and retry publication" : "Sign and upload photo"}</button>
           </div>}
-          <Share label="Signed offer link" value={link} />
+          <Share id={relist ? "new-offer" : undefined} label="Signed offer link" value={link} />
           <a className="text-link" href={link}>Open listing</a>
         </>}
       </form>
       <aside className="panel summary">
-        <Photo image={presentation} title={title || "Listing preview"} />
+        <Photo image={detail} title={title || "Listing preview"} />
         <div className="panel-body">
           <h2>{title.trim() || "Preview"}</h2>
           {terms && estimatedPrice > terms.feeLovelace
@@ -304,7 +340,8 @@ const availability: Record<OfferStatus, string> = {
   available: "Available", reserved: "Reserved", sold: "Sold", expired: "Offer expired", unknown: "Availability unknown",
 };
 
-export function OfferView({ reserve, disabled, wallet, openWallet, market }: {
+export function OfferView({ reserve, disabled, wallet, openWallet, market, walletError }: {
+  walletError: WalletContext["walletError"];
   market: Market;
   openWallet(): void;
   reserve(offer: SignedOffer): void; disabled: boolean; wallet?: ConnectedWallet;
@@ -314,6 +351,9 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market }: {
   const [checking, setChecking] = useState(false);
   const [checkedAt, setCheckedAt] = useState(0);
   const [reviewer, setReviewer] = useState<ConnectedWallet>();
+  const [participant, setParticipant] = useState<{
+    wallet: ConnectedWallet; offer: SignedOffer; role: "buyer" | "seller";
+  }>();
   const review = Boolean(wallet && wallet === reviewer);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
@@ -346,28 +386,54 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market }: {
   }, [attempt]);
 
   useEffect(() => {
-    if (!wallet || !offer || !status || simulated) return;
-    if (ownsAddress(wallet, offer.terms.sellerAddress) || (status === "available" && review)) {
-      rememberListing(offer, wallet);
+    if (!wallet || !offer || !status || simulated || checking) return;
+    const seller = ownsAddress(wallet, offer.terms.sellerAddress);
+    if (status !== "reserved" && status !== "sold") {
+      if (seller || (status === "available" && review)) rememberListing(offer, wallet, location.hash);
       return;
     }
-    if (status === "available" || status === "unknown") return;
     const request = new AbortController();
-    void walletReservations(wallet, request.signal).then((rows) => {
-      if (!request.signal.aborted && rows.some(({ datum }) => datum.offerId === offer.offerId)) rememberListing(offer, wallet);
-    }).catch(() => { /* A preview must never block the public status. */ });
+    const { signal } = request;
+    async function verifyParticipant(account: ConnectedWallet, item: SignedOffer) {
+      if (seller) await checkIdentity(account);
+      else {
+        const rows = await walletReservations(account, signal);
+        const { terms } = item;
+        const current = rows.some(({ datum, state, role, closingTxHash }) =>
+          role !== "seller" && datum.offerId === item.offerId && datum.seller === terms.sellerAddress &&
+          datum.principalLovelace === terms.principalLovelace && datum.feeLovelace === terms.feeLovelace &&
+          datum.platformKeyHash === terms.platformKeyHash &&
+          (status === "sold" ? state === "released" && closingTxHash : state === "reserved" || state === "refundable"));
+        if (!current) return;
+      }
+      if (signal.aborted) return;
+      setParticipant({ wallet: account, offer: item, role: seller ? "seller" : "buyer" });
+      rememberListing(item, account, location.hash);
+    }
+    void verifyParticipant(wallet, offer).catch(failure => {
+      if (!signal.aborted) walletError(failure);
+    });
     return () => request.abort();
-  }, [offer, wallet, status, review]);
+  }, [offer, wallet, status, review, checking, walletError]);
 
   if (error) return <div className="intro"><h1>Shared offer</h1><Alert danger>{error}</Alert></div>;
   if (!offer || !status) return <OfferLoading />;
-  const refreshStatus = () => retry(n => n + 1);
+  const refreshStatus = () => {
+    setParticipant(undefined);
+    market.refreshOffer();
+    retry(n => n + 1);
+  };
   const refresh = <button type="button" className="secondary" disabled={disabled || checking}
     onClick={refreshStatus}>{checking ? "Checking availability…" : "Refresh availability"}</button>;
   const seller = wallet && ownsAddress(wallet, offer.terms.sellerAddress);
+  if (status === "reserved" || status === "sold") {
+    const role = !checking && participant?.offer === offer && participant.wallet === wallet ? participant.role : undefined;
+    return <OfferPage key={wallet?.address} market={market} offer={offer} outcome={status} role={role}
+      checkedAt={checkedAt} checking={checking} connected={Boolean(wallet)} disabled={disabled}
+      refresh={refreshStatus} review={openWallet} />;
+  }
   if (!simulated && !seller && status !== "available") return <section className="panel form public-state">
-    <div className={"state-symbol " + status}>{status === "reserved" ? <LockKeyhole/> :
-      status === "sold" ? <CheckCircle2/> : status === "expired" ? <Timer/> : <CircleHelp/>}</div>
+    <div className={"state-symbol " + status}>{status === "expired" ? <Timer/> : <CircleHelp/>}</div>
     <h1>{availability[status]}</h1>
     {status === "unknown" && <Alert danger>Offer signature verified. Availability could not be confirmed. Try again before reserving.</Alert>}
     {refresh}
@@ -452,12 +518,12 @@ function ReceiptLoading() {
   </div>;
 }
 
-export function ReceiptView({ wallet, walletError, disabled, close, restoring }: {
+export function ReceiptView({ context, market, disabled, close, restoring }: {
   restoring: boolean;
-  wallet?: ConnectedWallet; disabled: boolean;
-  walletError: WalletContext["walletError"];
+  context: WalletContext; market: Market; disabled: boolean;
   close(action: "release" | "refund", reservation: ReservationQuery): void;
 }) {
+  const { wallet, walletError } = context;
   const [initial] = useState(() => {
     if (!location.hash) return {};
     try { return { receipt: readReceipt(location.hash, network) }; }
@@ -567,6 +633,14 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
         </Facts>}
         <div className="buttons">
           <button type="button" className="secondary" disabled={loading} onClick={() => void refresh(receipt)}>Refresh status</button>
+          {!simulated && wallet && !context.restoring && res?.state === "refunded" && res.closingTxHash &&
+            res.datum?.seller === wallet.address && !ownsAddress(wallet, res.datum.buyer) &&
+            (wallet.api.cip142 || context.selectedPreprod) &&
+            <RelistItem key={wallet.addressHex + receipt.ref} context={context} wallet={wallet} market={market}
+              receipt={{ ...receipt, closingTxHash: res.closingTxHash }} offerId={res.datum.offerId}
+              disabled={disabled || loading || (!market.snapshot && !market.error)}>
+              {draft => <Publish context={context} market={market} relist={draft} />}
+            </RelistItem>}
           {allowed && res && <button type="button" disabled={disabled || loading}
             onClick={() => close(res.state === "refundable" ? "refund" : "release", res)}>
             {res.state === "refundable" ? "Prepare refund" : "Prepare payment release"}
