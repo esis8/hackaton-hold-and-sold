@@ -753,7 +753,12 @@ dialog::backdrop { background: #0b244080; }
   overflow-wrap: anywhere;
 }
 .field-hint, .form-notice.danger { border-color: #f1c5c5; color: #932424; }
-.form-notice { top: calc(var(--bar-height) + 12px); right: var(--gutter); width: min(380px, calc(100% - 28px)); }
+.form-notice {
+  inset-inline: 0;
+  margin-inline: auto;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  width: min(380px, calc(100% - 28px));
+}
 .form-notice > div { flex: 1; }
 .form-notice .text-link { display: block; margin-top: 4px; }
 .form-notice > .quiet { background: transparent; }
@@ -790,5 +795,5 @@ form :is(input:not([type=checkbox]), select, .choose-image)[aria-invalid=true]:f
   @keyframes feedback-in { from { opacity: 0; transform: translateY(-3px); } }
 }
 @media (max-width: 699px) {
-  .form-notice { inset-inline: 14px; margin-inline: auto; }
+  .form-notice { bottom: calc(88px + env(safe-area-inset-bottom)); }
 }

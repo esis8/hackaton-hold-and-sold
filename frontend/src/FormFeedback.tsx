@@ -108,12 +108,38 @@ export function FormNotice({ message, pending, dismiss, children }: {
   message: string; pending?: boolean; dismiss?: () => void; children?: ReactNode;
 }) {
   const [paused, setPaused] = useState(false);
+  const notice = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = notice.current!;
+    const action = panel.closest("form")?.querySelector("button[type=submit], .photo-action button");
+    if (!action) return;
+    function avoidAction() {
+      const button = action!.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      const bottom = window.innerHeight - parseFloat(getComputedStyle(panel).bottom);
+      const overlaps = button.right > box.left && button.left < box.right &&
+        button.bottom > bottom - box.height && button.top < bottom;
+      panel.style.marginBottom = (overlaps ? bottom - button.top + 12 : 0) + "px";
+    }
+    avoidAction();
+    const observer = new ResizeObserver(avoidAction);
+    observer.observe(panel);
+    observer.observe(action);
+    window.addEventListener("scroll", avoidAction, true);
+    window.addEventListener("resize", avoidAction);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", avoidAction, true);
+      window.removeEventListener("resize", avoidAction);
+      panel.style.marginBottom = "";
+    };
+  }, [message]);
   useEffect(() => {
     if (!dismiss || paused) return;
     const timer = window.setTimeout(dismiss, 8500);
     return () => window.clearTimeout(timer);
   }, [dismiss, paused]);
-  return <div className={"form-notice" + (pending ? "" : " danger")} role={pending ? "status" : "alert"}
+  return <div ref={notice} className={"form-notice" + (pending ? "" : " danger")} role={pending ? "status" : "alert"}
     onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
     onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
     {pending ? <LoaderCircle aria-hidden="true" /> : <AlertCircle aria-hidden="true" />}

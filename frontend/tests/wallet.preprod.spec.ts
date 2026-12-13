@@ -1685,7 +1685,26 @@ test("required controls show one accessible floating hint without moving the for
   await expect(hint).toContainText("Paste a reservation link or reference");
 });
 
-test("wallet progress and rejection float without shifting the listing or its submit button", async ({ page }) => {
+async function expectBottomNotice(page: Page) {
+  const { offset, gap, actionGap } = await page.locator(".form-notice").evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    const box = element.getBoundingClientRect();
+    const viewport = document.querySelector(".top")!.getBoundingClientRect();
+    const bar = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+    const button = document.querySelector("form button[type=submit]")!.getBoundingClientRect();
+    return {
+      actionGap: Math.max(button.top - box.bottom, box.top - button.bottom),
+      offset: Math.abs(box.left + box.width / 2 - (viewport.left + viewport.width / 2)),
+      gap: (bar.height ? bar.top : window.innerHeight) - box.bottom,
+    };
+  });
+  expect(offset).toBeLessThan(1);
+  expect(gap).toBeGreaterThanOrEqual(8);
+  expect(actionGap).toBeGreaterThanOrEqual(0);
+  expect(gap <= 32 || Math.abs(actionGap - 12) < 1).toBeTruthy();
+}
+
+test("wallet progress and rejection stay bottom center without shifting the form or covering the navigation", async ({ page }) => {
   await indexer(page);
   await injectWallet(page);
   await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
@@ -1702,11 +1721,12 @@ test("wallet progress and rejection float without shifting the listing or its su
   const submit = page.getByRole("button", { name: "Sign and create link" });
   const notice = page.locator(".form-notice");
   await page.evaluate(() => document.fonts.ready);
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: 820 });
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 950 : 820 });
     const before = await formPositions(page);
     await submit.click();
     await expect(notice).toContainText("Signature requested");
+    await expectBottomNotice(page);
     await expect(submit).toBeDisabled();
     expect(await formPositions(page)).toEqual(before);
     await page.waitForFunction(() => typeof (window as unknown as { decline?: unknown }).decline === "function");
@@ -1716,13 +1736,14 @@ test("wallet progress and rejection float without shifting the listing or its su
       delete local.decline;
     });
     await expect(notice).toContainText("rejected the offer signature");
+    await expectBottomNotice(page);
     await expect(submit).toBeEnabled();
     expect(await formPositions(page)).toEqual(before);
     await notice.getByRole("button", { name: "Dismiss message" }).click();
     await expect(notice).toHaveCount(0);
     expect(await formPositions(page)).toEqual(before);
   }
-  expect(await signatureRequests(page)).toBe(3);
+  expect(await signatureRequests(page)).toBe(4);
   await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
 });
 
