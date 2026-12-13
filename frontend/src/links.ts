@@ -4,6 +4,11 @@ const encoder = new TextEncoder();
 export const maxLinkBytes = 6144;
 export const hashPattern = /^[a-f0-9]{64}$/;
 
+// Keep the signed fragment for the protocol. Public links resolve against the verified catalog.
+export function publicOfferPath(offerId: string) {
+  return "/o/" + offerId.slice(0, 32);
+}
+
 export function shareUrl(fragment: string, pathname = "/"): string {
   const url = new URL(pathname, location.origin);
   url.hash = fragment;

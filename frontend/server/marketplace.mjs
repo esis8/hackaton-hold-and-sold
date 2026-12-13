@@ -54,11 +54,12 @@ function validateAddress(protocol, address) {
 async function verify(command, origin, { protocol, settings }) {
   shape(command, ["action", "sellerAddress", "revision", "issuedAtMs", "data", "proof"]);
   const { action, sellerAddress, revision, issuedAtMs, data, proof } = command;
-  requireValue(["create", "edit", "publish", "unlisted"].includes(action) && Number.isSafeInteger(revision) &&
+  requireValue(["create", "edit", "publish", "unlisted", "sold"].includes(action) && Number.isSafeInteger(revision) &&
     revision >= 0 && Number.isSafeInteger(issuedAtMs) && issuedAtMs > 0 &&
     (action === "create" || action === "unlisted") === (revision === 0), "Invalid action or profile revision.");
   validateAddress(protocol, sellerAddress);
-  if (action === "publish" || action === "unlisted") {
+  if (action === "publish" || action === "unlisted" || action === "sold") {
+    requireValue(action !== "sold" || data?.previousOfferId === undefined);
     shape(data, ["offerId", "accessHash", "photoRef", "previousOfferId"]);
     requireValue(data.previousOfferId === undefined || (typeof data.previousOfferId === "string" &&
       digestPattern.test(data.previousOfferId) && data.previousOfferId !== data.offerId));
@@ -83,9 +84,14 @@ async function verifyListing(command, fragment, { protocol, settings }) {
   const terms = offer.terms;
   requireValue(terms.sellerAddress === sellerAddress && offer.offerId === data.offerId, "Only the seller can publish this offer.", 403);
   requireValue(text(terms.title, 120) && [300_000, 900_000].includes(terms.reserveDurationMs) &&
-    terms.expiresAtMs <= issuedAtMs + hour && terms.expiresAtMs > issuedAtMs,
+    terms.expiresAtMs <= issuedAtMs + hour && (command.action === "sold" || terms.expiresAtMs > issuedAtMs),
     "Use an unexpired one-hour offer with a 5 or 15 minute reservation.");
   return offer;
+}
+
+// Preserve the original relist consent when a link-only listing becomes a public sale.
+function predecessor(row) {
+  return (row.source?.command ?? row.command).data.previousOfferId;
 }
 
 async function parseSnapshot(raw, config) {
@@ -107,15 +113,23 @@ async function parseSnapshot(raw, config) {
     owners.add(sellerAddress);
     handles.add(data.username);
   }
-  for (const { command, origin, publishedAtMs } of db.listings) {
+  for (const row of db.listings) {
+    const { command, origin, publishedAtMs, source } = row;
     await verify(command, origin, config);
-    if ((command.action !== "unlisted" && (command.action !== "publish" || !owners.has(command.sellerAddress))) ||
+    if ((command.action !== "unlisted" && (!["publish", "sold"].includes(command.action) || !owners.has(command.sellerAddress))) ||
       ids.has(command.data.offerId) || !Number.isSafeInteger(publishedAtMs)) throw new Error("Invalid stored listing.");
     ids.add(command.data.offerId);
-    if (command.data.previousOfferId) {
-      const source = command.sellerAddress + "/" + command.data.previousOfferId;
-      if (relisted.has(source)) throw new Error("Duplicate relist.");
-      relisted.add(source);
+    if (source) {
+      await verify(source.command, source.origin, config);
+      if (command.action !== "sold" || source.command.action !== "unlisted" ||
+          source.command.sellerAddress !== command.sellerAddress ||
+          source.command.data.offerId !== command.data.offerId ||
+          source.command.data.accessHash !== command.data.accessHash) throw new Error("Invalid sale source.");
+    }
+    if (predecessor(row)) {
+      const key = command.sellerAddress + "/" + predecessor(row);
+      if (relisted.has(key)) throw new Error("Duplicate relist.");
+      relisted.add(key);
     }
   }
   return db;
@@ -126,8 +140,25 @@ function publicProfile({ command, createdAtMs }) {
 }
 
 function visible(db, command) {
-  return command.action === "publish" && db.profiles.some(row =>
+  return (command.action === "publish" || command.action === "sold") && db.profiles.some(row =>
     row.command.sellerAddress === command.sellerAddress && row.command.data.showListings);
+}
+
+export async function readPublicListing(id, config) {
+  if (!/^[a-f0-9]{32}$/.test(id)) return;
+  const db = await parseSnapshot(await config.store.read(), config);
+  const matches = db.listings.filter(({ command }) =>
+    command.data.offerId.startsWith(id) && visible(db, command));
+  if (matches.length !== 1) return;
+  const { command } = matches[0];
+  const fragment = await readFragment(command, config.images);
+  return { command, offer: await verifyListing(command, fragment, config) };
+}
+
+export function listingStatus(command, offer, result) {
+  const status = result?.status ?? "unknown";
+  if (command.action === "sold" && status !== "sold") return "unknown";
+  return status === "available" && offer.terms.expiresAtMs <= Date.now() ? "expired" : status;
 }
 
 async function overview(db, config) {
@@ -147,10 +178,9 @@ async function overview(db, config) {
   try { ({ results } = await config.status(verified.map(row => row.offer))); }
   catch { results = []; }
   const listings = verified.map(({ command, publishedAtMs, offer, fragment }, i) => {
-    const { status = "unknown" } = results[i] ?? {};
     return {
       sellerAddress: command.sellerAddress, fragment, publishedAtMs,
-      status: status === "available" && offer.terms.expiresAtMs <= Date.now() ? "expired" : status,
+      status: listingStatus(command, offer, results[i]),
     };
   });
   return { profiles, listings };
@@ -208,14 +238,20 @@ async function apply(db, input, origin, config) {
   }
 
   const offer = await verifyListing(command, fragment, config);
-  if (action === "publish") requireValue(owner?.command.data.showListings, "Enable marketplace listings in your public profile.", 409);
-  requireValue(!db.listings.some(row => row.command.data.offerId === offer.offerId), "This offer was already saved.", 409);
-  requireValue(offer.terms.expiresAtMs > now, "This offer has expired.", 409);
+  const publishing = action !== "unlisted";
+  if (publishing) requireValue(owner?.command.data.showListings, "Enable marketplace listings in your public profile.", 409);
+  const existing = db.listings.find(row => row.command.data.offerId === offer.offerId);
+  if (existing) {
+    requireValue(action === "sold" && existing.command.action === "unlisted", "This offer was already saved.", 409);
+    requireValue(existing.command.sellerAddress === sellerAddress && existing.command.data.accessHash === data.accessHash,
+      "Only the original seller can show this sale.", 403);
+  }
+  if (action !== "sold") requireValue(offer.terms.expiresAtMs > now, "This offer has expired.", 409);
   let previous;
-  let reuse = false;
+  let reuse = existing?.command.data.photoRef === data.photoRef;
   if (data.previousOfferId) {
     requireValue(!db.listings.some(row => row.command.sellerAddress === sellerAddress &&
-      row.command.data.previousOfferId === data.previousOfferId), "This item was already relisted.", 409);
+      predecessor(row) === data.previousOfferId), "This item was already relisted.", 409);
     const source = db.listings.find(row => row.command.sellerAddress === sellerAddress &&
       row.command.data.offerId === data.previousOfferId)?.command;
     // The source link is transient, even when the new listing is public.
@@ -237,17 +273,21 @@ async function apply(db, input, origin, config) {
   const status = state?.results[0]?.status;
   requireValue(status && status !== "unknown", "Could not verify Preprod. Keep your offer link and try again.", 503);
   requireValue(!previous || state.canRelist === true, "Refresh the receipt. The original offer cannot be relisted.", 409);
-  requireValue(status === "available" && offer.terms.expiresAtMs <= state.now + hour &&
+  if (action === "sold") requireValue(status === "sold", "A confirmed payment is required to show this sale.", 409);
+  else requireValue(status === "available" && offer.terms.expiresAtMs <= state.now + hour &&
     offer.terms.expiresAtMs > Date.now(), "This offer is no longer available or has an invalid expiry.", 409);
   requireValue(config.images, storageError, 503);
-  if (action === "publish") {
+  if (publishing) {
     try { await config.images.validate(offer.image.bytes, offer.image.mime, false); }
     catch { throw new Invalid(400, "The signed thumbnail could not be decoded."); }
   }
   await saveUpload(command, file, fragment, config, reuse);
-  if (action === "publish") owner.revision++;
-  db.listings.unshift({ command, origin, publishedAtMs: now });
-  return { published: action === "publish" };
+  if (publishing) owner.revision++;
+  const source = existing?.command.data.previousOfferId
+    ? { command: existing.command, origin: existing.origin } : undefined;
+  if (existing) db.listings.splice(db.listings.indexOf(existing), 1);
+  db.listings.unshift({ command, origin, publishedAtMs: now, source });
+  return { published: publishing };
 }
 
 async function readCommand(request) {

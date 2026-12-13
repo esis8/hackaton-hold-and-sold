@@ -1,3 +1,4 @@
+import { publicOfferPath } from "./links";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Info, PackageOpen, Pencil, X } from "lucide-react";
 import { Avatar, CatalogFeedback, type Market } from "./Marketplace";
@@ -211,8 +212,8 @@ function Editor({ context, profile, items, refresh }: {
           <div className="profile-photo"><Avatar profile={{...draft, sellerAddress:wallet.address}}/><div><h3>{displayName || "Your name"}</h3>
             <span className="muted">@{username || "username"}{area && " · " + area}</span></div></div>
           {bio && <p>{bio}</p>}
-          <div className="preview-items">{visible.slice(0,3).map(({offer,fragment})=>
-            <a key={offer.offerId} href={"/offer" + fragment}>{offer.image && <img src={imageSource(offer.image)} alt={offer.terms.title}/>}</a>)}
+          <div className="preview-items">{visible.slice(0,3).map(({offer})=>
+            <a key={offer.offerId} href={publicOfferPath(offer.offerId)}>{offer.image && <img src={imageSource(offer.image)} alt={offer.terms.title}/>}</a>)}
             {!visible.length && <PackageOpen />}</div>
           <small>{!showListings ? "Your listings are hidden." : visible.length ? visible.length + (visible.length === 1 ? " active listing" : " active listings") :
             "Your public listings will appear here."}</small>

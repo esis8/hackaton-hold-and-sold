@@ -64,7 +64,8 @@ button, .button {
   transition: background .14s, box-shadow .14s, border-color .14s;
 }
 button:hover:enabled, .button:hover { background: var(--hover); text-decoration: none; }
-button:disabled, fieldset:disabled { opacity: .65; cursor: default; }
+button:disabled { opacity: .65; cursor: not-allowed; }
+fieldset:disabled { opacity: .65; cursor: default; }
 .secondary { background: white; color: var(--ink); border-color: var(--line); }
 .secondary:hover:enabled, .button.secondary:hover { background: var(--wash); border-color: #91aabd; }
 .quiet { width: 36px; min-height: 36px; padding: 0; border-radius: 10px; background: var(--raised); color: var(--slate); }
@@ -572,7 +573,8 @@ dialog::backdrop { background: #0b244080; }
 .offer-image { position: relative; overflow: hidden; aspect-ratio: 1; border-radius: 20px; background: var(--raised); }
 .offer-image .photo { height: 100%; background: transparent; }
 .offer-image .zoom { inset: 0; width: 100%; height: 100%; border-radius: inherit; box-shadow: none; }
-.offer-image .zoom, .offer-image .zoom:enabled:hover { background: transparent; cursor: zoom-in; }
+.offer-image .zoom, .offer-image .zoom:enabled:hover { background: transparent; }
+.offer-image .zoom:enabled { cursor: zoom-in; }
 .offer-image .zoom:focus-visible { outline-offset: -4px; }
 .offer-image .zoom svg { position: absolute; right: 14px; bottom: 14px; width: 36px; height: 36px; padding: 9px; border-radius: 10px; background: white; opacity: 0; }
 .offer-image .zoom:is(:hover,:focus-visible) svg { opacity: 1; }
@@ -692,6 +694,8 @@ dialog::backdrop { background: #0b244080; }
 .receipt-layout .facts dt { overflow-wrap: normal; }
 .relist-button { margin-left: auto; }
 .relist-dialog { padding: 0; max-height: 92dvh; overscroll-behavior: contain; }
+.sale-dialog .photo { height: clamp(120px, 23dvh, 208px); overflow: hidden; border-radius: 12px; }
+.sale-dialog :is(strong, p) { overflow-wrap: anywhere; }
 .relist-dialog.editing { width: min(1080px, calc(100% - 28px)); background: var(--bg); }
 .relist-dialog > .form { padding: 0 20px 20px; }
 .relist-dialog > .form > .heading-row {

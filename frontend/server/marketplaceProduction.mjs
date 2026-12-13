@@ -1,4 +1,5 @@
 import * as protocol from "../../off-chain/dist/marketplace.js";
+import { shareResponse } from "../share/production.mjs";
 import { marketplace } from "./marketplace.mjs";
 import { productionCatalog } from "./marketplaceRedis.mjs";
 import { privateBlobImages } from "./marketplaceImages.mjs";
@@ -21,8 +22,9 @@ export function handle(request, dependencies) {
       return fragment;
     };
   }
-  return marketplace(request, {
+  const config = {
     protocol, store, images, settings,
     status: (offers, previous) => protocol.readMarketStatus(offers, settings, env.DEMETER_API_KEY?.trim(), fetch, previous),
-  });
+  };
+  return shareResponse(request, config, dependencies.sharp) ?? marketplace(request, config);
 }

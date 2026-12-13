@@ -17,12 +17,13 @@ export function readCapability(fragment) {
 
 export async function consentPayload(command, origin, policyId) {
   const { action, sellerAddress, revision, issuedAtMs, data } = command;
-  const fields = action === "publish" || action === "unlisted"
+  const fields = action === "publish" || action === "unlisted" || action === "sold"
     ? [data.offerId, data.accessHash, data.photoRef]
     : [data.displayName, data.username, data.area ?? null, data.bio ?? null, data.showListings, data.photoRef ?? null];
   // Preserve existing v2 consents while binding a relist to its predecessor.
   if ((action === "publish" || action === "unlisted") && data.previousOfferId !== undefined) fields.push(data.previousOfferId);
   const purpose = {
+    sold: "Show completed sale and signed offer with photo in Marketplace",
     publish: "Publish signed offer and photo", unlisted: "Upload unlisted photo for link holders",
     create: "Create public profile", edit: "Edit public profile",
   }[action];

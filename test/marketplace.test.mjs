@@ -7,6 +7,8 @@ import { unlinkSync } from "node:fs";
 import { test } from "node:test";
 import * as protocol from "../off-chain/dist/marketplace.js";
 import { encodeOfferFragment, offerPayloadHex } from "../off-chain/dist/offer.js";
+import { offerPreview } from "../frontend/share/preview.mjs";
+import { cardRows } from "../frontend/share/card.mjs";
 import { marketplace } from "../frontend/server/marketplace.mjs";
 import { localStore } from "../frontend/server/marketplaceLocal.mjs";
 import { redisStore } from "../frontend/server/marketplaceRedis.mjs";
@@ -44,9 +46,9 @@ async function actor(scope = policyId) {
   const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: MeshWallet.brew() } });
   const address = await wallet.getChangeAddress();
   const sign = payload => wallet.signData(payload, address);
-  async function command(input, revision = 0, issuedAtMs = Date.now(), file = typeof input === "string" ? image : undefined, previousOfferId) {
+  async function command(input, revision = 0, issuedAtMs = Date.now(), file = typeof input === "string" ? image : undefined, previousOfferId, completed = false) {
     const fragment = typeof input === "string" ? input : undefined;
-    const action = fragment ? (revision ? "publish" : "unlisted") : revision ? "edit" : "create";
+    const action = completed ? "sold" : fragment ? (revision ? "publish" : "unlisted") : revision ? "edit" : "create";
     const signed = fragment && await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: scope }).catch(() => null);
     const data = fragment ? { accessHash: await fingerprint(await readCapability(fragment)), offerId: signed?.offerId ?? "ee".repeat(32) } : { ...input };
     if (previousOfferId) data.previousOfferId = previousOfferId;
@@ -352,8 +354,39 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
   offline = true;
   assert.equal((await (await call()).json()).listings[0].status, "unknown");
   assert.equal(reads, 2);
+  // The replacement was sold via a signed link without any catalog record.
+  offline = false;
+  const completed = await seller.offer({
+    settingsPolicyId: settings.policyId, principalLovelace: datum.principalLovelace, expiresAtMs: Date.now() - 300_000,
+  });
+  const consent = await seller.command(completed, 3, Date.now(), image, undefined, true);
+  const saleDatum = { ...datum, offerId: consent.data.offerId };
+  movements.get(ref.txHash).outputs[0].inline_datum = serializeData(reservationDatum(saleDatum));
+  assert.equal((await call(consent)).status, 409);
+  const { serializeAddressObj, pubKeyAddress } = require("@meshsdk/core");
+  const platform = serializeAddressObj(pubKeyAddress(datum.platformKeyHash), 0);
+  const payout = (address, role, quantity) => ({
+    address, output_index: role, inline_datum: serializeData(taggedPayout(ref, role)),
+    amount: [{ unit: "lovelace", quantity }],
+  });
+  history[1].block_time = start + 299;
+  movements.get(closing).outputs = [payout(seller.address, 0, "45000000"), payout(platform, 1, "5000000")];
+  assert.equal((await call(consent)).status, 201);
+  assert.equal((await call(consent)).status, 409);
+  const sales = await (await call()).json();
+  assert.equal(sales.listings[0].fragment, completed);
+  assert.equal(sales.listings[0].status, "sold");
+  for (const hidden of [buyer, closing, ref.txHash]) assert.ok(!JSON.stringify(sales).includes(hidden));
+  const id = consent.data.offerId.slice(0, 32);
+  for (const url of [origin + "/o/" + id + "/card.jpg", path + "?card=" + id]) {
+    const preview = await api.fetch(new Request(url));
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/jpeg");
+    assert.ok((await preview.arrayBuffer()).byteLength > 1000);
+  }
   process.env.VERCEL_ENV = "preview";
   assert.equal((await call()).status, 503);
+  assert.equal((await api.fetch(new Request(path + "?share=" + id))).status, 503);
 });
 
 const photoRequest = (config, input) => marketplace(new Request(path + "?image=1", {
@@ -597,4 +630,110 @@ test("a request-scoped Vercel identity wins over static credentials without mixi
     assert.equal(options.oidcToken, "request-identity");
     assert.equal(options.token, undefined);
   }
+});
+
+test("a paid link-only offer needs fresh seller consent, even after its offer deadline", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const other = await actor();
+  const fragment = await seller.offer({ expiresAtMs: Date.now() - 86_400_000 });
+  const confirm = (who, rev) => who.command(fragment, rev, Date.now(), image, undefined, true);
+  assert.equal((await write(config, await confirm(seller, 1))).status, 409);
+  assert.equal((await write(config, await seller.command({ ...profile, showListings: false }))).status, 201);
+  assert.equal((await write(config, await confirm(seller, 1))).status, 409);
+  assert.equal((await write(config, await seller.command(profile, 1))).status, 201);
+  assert.equal((await write(config, await other.command({ ...profile, username: "bike.shop" }))).status, 201);
+  const command = await confirm(seller, 2);
+  const ordinary = await seller.command(fragment, 2);
+  assert.equal((await write(config, ordinary)).status, 400);
+  assert.equal((await write(config, { ...ordinary, action: "sold" })).status, 403);
+  assert.equal((await write(config, await confirm(other, 1))).status, 403);
+  assert.equal((await write(config, { ...command, fragment: await seller.offer() })).status, 403);
+  assert.equal((await write(config, { ...command, data: { ...command.data, previousOfferId: "f1".repeat(32) } })).status, 400);
+  for (const status of ["expired", "available", "reserved", "unknown"]) {
+    config.status = async () => ({ results: [{ status }] });
+    assert.equal((await write(config, command)).status, status === "unknown" ? 503 : 409);
+  }
+  config.status = async () => { throw new Error("Offline"); };
+  assert.equal((await write(config, command)).status, 503);
+  assert.deepEqual((await read(config)).listings, []);
+  assert.equal(config.objects.size, 0);
+  config.status = async ([offer]) => {
+    assert.equal(offer.offerId, command.data.offerId);
+    return { results: [{ status: "sold", buyer: other.address, closingTxHash: "cc".repeat(32) }] };
+  };
+  const attempts = await Promise.all([write(config, command), write(config, command)]);
+  assert.deepEqual(attempts.map(result => result.status).sort(), [201, 409]);
+  assert.equal((await write(config, await confirm(seller, 3))).status, 409);
+  const rows = (await read(config)).listings;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "sold");
+  assert.equal(rows[0].fragment, fragment);
+  assert.doesNotMatch(JSON.stringify(rows), /buyer|closingTxHash|proof|receipt/);
+  config.status = status;
+  assert.equal((await read(config)).listings[0].status, "unknown");
+});
+
+test("promoting an Unlisted relist retains the original relist guard and reuses its photo", async t => {
+  const config = fixture(t);
+  const seller = await actor();
+  const previous = "ca".repeat(32);
+  const fragment = await seller.offer();
+  const unlisted = await seller.command(fragment, 0, Date.now(), image, previous);
+  config.status = async offers => ({ ...await status(offers), canRelist: true });
+  assert.equal((await write(config, unlisted)).status, 201);
+  assert.equal((await write(config, await seller.command(profile))).status, 201);
+  assert.deepEqual((await read(config)).listings, []);
+  const put = t.mock.method(config.images, "put");
+  const sale = await seller.command(fragment, 1, Date.now(), image, undefined, true);
+  config.status = async () => ({ results: [{ status: "sold" }] });
+  assert.equal((await write(config, sale)).status, 201);
+  assert.equal(put.mock.callCount(), 1);
+  assert.equal((await read(config)).listings[0].status, "sold");
+  config.status = async offers => ({ ...await status(offers), canRelist: true });
+  const next = await seller.command(await seller.offer(), 2, Date.now(), image, previous);
+  assert.equal((await write(config, next)).status, 409);
+  assert.equal((await write(config, await seller.command({ ...profile, showListings: false }, 2))).status, 201);
+  assert.deepEqual((await read(config)).listings, []);
+});
+
+test("public offer metadata and JPEGs require a visible signed listing and escape product titles", async t => {
+  const config = { ...fixture(t), sharp: dependencies.sharp,
+    template: async () => '<html><head><meta property="og:title" content="Default"><title>App</title></head><body>App</body></html>' };
+  const seller = await actor();
+  const fragment = await seller.offer({ title: 'Camera & lens "A" <sale>' });
+  const listing = await seller.command(fragment, 1);
+  const id = listing.data.offerId.slice(0, 32);
+  const url = origin + "/o/" + id;
+  const open = (card = false, method = "GET", key = id) => offerPreview(new Request(url, { method }), key, card, config);
+  assert.equal((await open()).status, 404);
+  assert.equal((await open(false, "POST")).status, 405);
+  assert.equal((await write(config, await seller.command(profile))).status, 201);
+  const unlisted = await seller.command(await seller.offer());
+  assert.equal((await write(config, unlisted)).status, 201);
+  assert.equal((await open(true, "GET", unlisted.data.offerId.slice(0, 32))).status, 404);
+  assert.equal((await write(config, listing)).status, 201);
+  assert.equal((await open(true, "GET", id.slice(1))).status, 404);
+  const html = await open();
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get("cache-control"), "private, no-store");
+  const head = await html.text();
+  assert.ok(head.includes('property="og:title" content="Camera &amp; lens &quot;A&quot; &lt;sale&gt;"'));
+  assert.ok(head.includes('property="og:image" content="' + url + '/card.jpg"'));
+  assert.doesNotMatch(head, /#hs1=|addr_test|proof|Default|tADA|<sale>/);
+  const jpeg = await open(true);
+  assert.equal(jpeg.headers.get("content-type"), "image/jpeg");
+  const bytes = Buffer.from(await jpeg.arrayBuffer());
+  const info = await config.sharp(bytes).metadata();
+  assert.deepEqual([info.format, info.width, info.height], ["jpeg", 960, 960]);
+  assert.ok(bytes.length < 600_000);
+  assert.equal(await (await open(true, "HEAD")).text(), "");
+  const { terms } = await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: policyId });
+  assert.deepEqual(cardRows(terms, "available").map(([, value]) => value), ["30 tADA", "5 tADA", "25 tADA", "15 min"]);
+  for (const status of ["reserved", "sold", "expired", "unknown"]) {
+    assert.doesNotMatch(JSON.stringify(cardRows(terms, status)), /tADA|fee|period/i);
+  }
+  assert.equal((await write(config, await seller.command({ ...profile, showListings: false }, 2))).status, 201);
+  assert.equal((await open()).status, 404);
+  assert.equal((await open(true)).status, 404);
 });

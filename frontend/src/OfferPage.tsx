@@ -6,7 +6,7 @@ import { Avatar, Cards, type Market } from "./Marketplace";
 import { findPublicListing } from "./marketplaceClient";
 import { Photo } from "./Photos";
 import { Facts, Row, Skeleton } from "./ui";
-import { dateTime, tada } from "./links";
+import { dateTime, publicOfferPath, tada } from "./links";
 
 const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
@@ -144,8 +144,8 @@ export function OfferLoading() {
   </div>;
 }
 
-export function OfferPage({ market, offer, children, outcome, role, ...timing }: {
-  market: Market; offer: SignedOffer; children?: ReactNode; outcome?: Unavailable; role?: Participant;
+export function OfferPage({ market, offer, fragment, children, outcome, role, ...timing }: {
+  market: Market; offer: SignedOffer; fragment: string; children?: ReactNode; outcome?: Unavailable; role?: Participant;
   checkedAt: number; checking: boolean; connected: boolean; disabled: boolean;
   refresh(): void; review(): void;
 }) {
@@ -170,9 +170,9 @@ export function OfferPage({ market, offer, children, outcome, role, ...timing }:
     <div className="offer-grid">
       <div>
         <div className="offer-image">
-          <Photo image={offer.image} fragment={location.hash} deferDetail={!reviewing} title={"Photo of " + terms.title} />
+          <Photo image={offer.image} fragment={fragment} deferDetail={!reviewing} title={"Photo of " + terms.title} />
           <Badge status={outcome ?? "available"} />
-          <CopyButton value={location.origin + "/offer" + location.hash} label="Share offer" share iconOnly />
+          <CopyButton value={location.origin + (seller ? publicOfferPath(offer.offerId) : "/offer" + fragment)} label="Share offer" share iconOnly />
         </div>
         <small className="offer-caption">The seller included a signed thumbnail in the offer link.</small>
       </div>

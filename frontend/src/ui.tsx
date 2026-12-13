@@ -79,7 +79,11 @@ export function Modal({ className, titleId, descriptionId, dismiss, children }: 
   }, []);
 
   return <dialog ref={dialog} className={className} aria-labelledby={titleId} aria-describedby={descriptionId}
-    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      dismiss();
+    }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
     {children}
   </dialog>;

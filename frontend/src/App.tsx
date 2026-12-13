@@ -12,6 +12,7 @@ import { accountId, disconnectWallet, previousWallet, rememberWallet, restoreWal
 import { chain, preprodPayer } from "./preprod";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
 import { Alert, Facts, NoticeDialog, PaymentAddresses, Row, Skeleton, type Notice } from "./ui";
+import { OfferLoading } from "./OfferPage";
 import { OfferView, Publish, ReceiptView } from "./views";
 import { humanError } from "./status";
 import { checkIdentity, extensions, signTransaction, WalletChanged, WrongWalletNetwork, type ConnectedWallet } from "./wallet";
@@ -197,13 +198,13 @@ export function App() {
       const payer = await preprodPayer(wallet, selectedPreprod);
       const protocol = await chain();
       if (action === "reserve") {
-        const offer = await verifyOffer(location.hash);
+        const offer = await verifyOffer(fragment);
         if (offer.offerId !== input.offer?.offerId || await protocol.queryOfferStatus(offer) !== "available") {
           transactionError("This offer is no longer available. Refresh its status before continuing.");
           return;
         }
       }
-      const transaction = action === "reserve" ? await protocol.buildReserve(location.hash, payer)
+      const transaction = action === "reserve" ? await protocol.buildReserve(fragment, payer)
         : action === "release" ? await protocol.buildRelease(input.reservation!.ref, payer)
         : await protocol.buildRefund(input.reservation!.ref, payer);
       setQuote({ ...transaction, action, walletAddress: wallet.address });
@@ -257,7 +258,8 @@ export function App() {
     ? wallet.address.replace(/^addr_/, "").slice(0, 4) + "..." + wallet.address.slice(-5)
     : restoring ? "Restoring wallet…" : "Connect wallet";
   const path = location.pathname;
-  const viewingOffer = path === "/offer" || location.hash.startsWith("#hs1=");
+  const publicId = !simulated && /^\/o\/([a-f0-9]{32})\/?$/.exec(path)?.[1];
+  const viewingOffer = Boolean(publicId) || path === "/offer" || location.hash.startsWith("#hs1=");
   const viewingReceipt = path === "/reservation" || location.hash.startsWith("#hsr1=");
   const busy = Boolean(stage || pending || quote || restoring);
 
@@ -267,6 +269,8 @@ export function App() {
   const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : selling ? "/sell" : profile ? "/profile" : "/";
   const session = restoring ? savedWallet() : undefined;
   const market = useMarket(!simulated && (route === "/" || viewingOffer || Boolean(wallet)), route === "/");
+  const matches = publicId ? market.snapshot?.listings.filter(item => item.offer.offerId.startsWith(publicId)) : undefined;
+  const fragment = publicId ? (matches?.length === 1 ? matches[0].fragment : "") : location.hash;
   const own = wallet && market.snapshot?.profiles.find(p => p.sellerAddress === wallet.address);
   const links = [
     { href: "/", title: "Marketplace", short: "Market", Icon: Store },
@@ -336,7 +340,14 @@ export function App() {
         <button className="secondary" type="button" onClick={() => void reconcile()} disabled={reconciling}>{reconciling ? "Checking…" : "Check confirmation"}</button>
       </section>}
 
-      {viewingOffer ? <OfferView key={linkVersion} market={market} walletError={walletError} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
+      {publicId && !fragment ? (!market.snapshot && !market.error ? <OfferLoading /> :
+        <section className="panel form public-state">
+          <h1>{market.error ? "Marketplace unavailable" : "Listing unavailable"}</h1>
+          <p>{market.error || "This listing is no longer public. Ask the seller for the signed offer link."}</p>
+          <button type="button" className="secondary" onClick={market.refreshOffer}>Try again</button>
+          <a href="/">Browse marketplace</a>
+        </section>)
+        : viewingOffer ? <OfferView key={linkVersion} fragment={fragment} market={market} walletError={walletError} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
         : viewingReceipt ? <ReceiptView key={linkVersion} context={shared} market={market} restoring={Boolean(session)} disabled={busy}
           close={(action, reservation) => void prepare(action, { reservation })} />
         : selling ? <Publish context={shared} market={market} />

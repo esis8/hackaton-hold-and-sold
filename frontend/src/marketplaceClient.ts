@@ -149,7 +149,7 @@ function upload(photo: OfferImage | undefined, max: number) {
 
 async function authorize<T>(
   wallet: ConnectedWallet, data: ProfileData | ListingData, photo: OfferImage | undefined,
-  listing?: { action: "publish" | "unlisted"; fragment: string; previousFragment?: string }, signal?: AbortSignal,
+  listing?: { action: "publish" | "unlisted" | "sold"; fragment: string; previousFragment?: string }, signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
   const file = upload(photo, (listing ? 200 : 40) * 1024);
@@ -187,11 +187,11 @@ export async function savePublicProfile(wallet: ConnectedWallet, input: PublicPr
 }
 
 async function savePhoto(
-  action: "publish" | "unlisted", wallet: ConnectedWallet, fragment: string, photo: OfferImage, signal?: AbortSignal,
+  action: "publish" | "unlisted" | "sold", wallet: ConnectedWallet, fragment: string, photo: OfferImage, signal?: AbortSignal,
   previousOfferId?: string, previousFragment?: string,
 ) {
   const offer = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
-  if (offer.terms.expiresAtMs <= Date.now()) throw new Error("This offer has expired.");
+  if (action !== "sold" && offer.terms.expiresAtMs <= Date.now()) throw new Error("This offer has expired.");
   if (offer.terms.sellerAddress !== wallet.address) throw new Error("Connect the wallet that signed this offer.");
   if (offer.offerId === previousOfferId) throw new Error("Sign a new offer before relisting.");
   const data = {
@@ -205,6 +205,10 @@ export function publishListing(
   previousOfferId?: string, previousFragment?: string,
 ): Promise<void> {
   return savePhoto("publish", wallet, fragment, photo, signal, previousOfferId, previousFragment);
+}
+
+export function publishSold(wallet: ConnectedWallet, fragment: string, photo: OfferImage, signal?: AbortSignal) {
+  return savePhoto("sold", wallet, fragment, photo, signal);
 }
 
 export function saveUnlistedPhoto(

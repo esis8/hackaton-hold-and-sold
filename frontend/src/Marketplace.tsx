@@ -5,7 +5,7 @@ import {
 import type { OfferStatus } from "hold-and-sold-off-chain";
 import { AvatarImage } from "./Photos";
 import { imageSource } from "./photo";
-import { tada, toLovelace } from "./links";
+import { publicOfferPath, tada, toLovelace } from "./links";
 import { Alert, Skeleton } from "./ui";
 import { Badge, CopyButton, Empty, labels } from "./Icons";
 import { loadMarketplace, type MarketListing, type MarketplaceSnapshot, type PublicProfile, type PublicProfileInput } from "./marketplaceClient";
@@ -107,7 +107,7 @@ export function Cards({ items, filterSeller, compact }: {
       const { offer, profile } = item;
       const seller = "@" + profile.username;
       return <li className="listing" key={offer.offerId}>
-        <a className="listing-link" href={"/offer" + item.fragment}>
+        <a className="listing-link" href={publicOfferPath(offer.offerId)}>
           <div className="listing-image">
             {offer.image ? <img loading="lazy" alt="" src={imageSource(offer.image)} /> : <PackageOpen />}
             <Badge status={item.status} />
@@ -128,12 +128,12 @@ export function Cards({ items, filterSeller, compact }: {
 function StatusTabs({ items, value, choose, shop = false, loading }: {
   items: MarketListing[]; value: string; choose(status: string): void; shop?: boolean; loading?: boolean;
 }) {
-  const statuses: OfferStatus[] = ["available", "reserved", "sold", "expired", "unknown"];
+  const statuses: OfferStatus[] = ["available", "reserved", "sold", "unknown"];
   return <div className={shop ? "tabs segmented" : "tabs"} role="group" aria-label="Availability">
     {!shop && <button type="button" aria-pressed={value === "all"} onClick={() => choose("all")}>All <span>{loading ? <Skeleton width="1ch" /> : items.length}</span></button>}
     {statuses.map(status => {
       const count = items.filter(item => item.status === status).length;
-      if (!count && value !== status && (status === "unknown" || status === "expired" || (!shop && status === "sold"))) return null;
+      if (!count && value !== status && (status === "unknown" || (!shop && status === "sold"))) return null;
       return <button key={status} type="button" aria-pressed={value === status} onClick={() => choose(status)}>
         {labels[status]} <span>{loading ? <Skeleton width="1ch" /> : count}</span>
       </button>;
@@ -189,6 +189,7 @@ function Choice({ label, options, value, change }: {
 function Browse({ market }: { market: Market }) {
   const { snapshot, error, retry } = market;
   const data = snapshot ?? { profiles: [], listings: [] };
+  const listings = data.listings.filter(row => row.status !== "expired");
   const loading = !snapshot && !error;
   const [search, setSearch] = useState("");
   const [price, setPrice] = useState(priceOptions[0]);
@@ -200,7 +201,7 @@ function Browse({ market }: { market: Market }) {
   const profile = data.profiles.find(p => p.username === seller);
   const query = search.toLowerCase().trim().replace(/^@/, "");
   const lower = toLovelace("25"), upper = toLovelace("50");
-  const rows = data.listings.filter(({profile,offer:{terms}}) => {
+  const rows = listings.filter(({profile,offer:{terms}}) => {
     if (seller && profile.username !== seller) return false;
     if (![terms.title, profile.displayName, profile.username].some(v=>v.toLowerCase().includes(query))) return false;
     const amount = terms.principalLovelace;
@@ -258,7 +259,7 @@ function Browse({ market }: { market: Market }) {
     <div className="market-results" aria-busy={loading}>
       {error ? <CatalogFeedback error={error} retry={retry} /> : loading ? <LoadingCards /> :
       items.length ? <Cards items={items} filterSeller={filterSeller}/> :
-      !data.listings.length && !seller ? <Empty title="No listings yet"><p>Share your first signed offer with the marketplace.</p><a href="/sell" className="button">List an item</a></Empty> :
+      !listings.length && !seller ? <Empty title="No listings yet"><p>Share your first signed offer with the marketplace.</p><a href="/sell" className="button">List an item</a></Empty> :
       <Empty title="No matching listings"><p>Try another item, seller or price range.</p>
         <button type="button" className="secondary" onClick={()=>{setSearch("");setPrice(priceOptions[0]);choose("all");filterSeller("");}}>Clear filters</button>
       </Empty>}
@@ -287,7 +288,7 @@ export function Marketplace({ market, own, username, restoring }: {
     const profile = snapshot.profiles.find(p=>p.username === username);
     if (!profile) return <Empty title="Profile not found"><a href="/" className="text-link">Back to Marketplace</a></Empty>;
     return <Storefront profile={profile} own={profile===own}
-      rows={snapshot.listings.filter(row => row.profile.sellerAddress === profile.sellerAddress)} />;
+      rows={snapshot.listings.filter(row => row.status !== "expired" && row.profile.sellerAddress === profile.sellerAddress)} />;
   }
   return <>
     <div className="intro market-intro">

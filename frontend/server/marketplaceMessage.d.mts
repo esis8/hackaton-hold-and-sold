@@ -13,7 +13,7 @@ export function fingerprint(value: Uint8Array | string): Promise<string>;
 export function photoReference(photo: OfferImage): Promise<string>;
 export function readCapability(fragment: string): Promise<string>;
 export function consentPayload(command: {
-  action: "create" | "edit" | "publish" | "unlisted";
+  action: "create" | "edit" | "publish" | "unlisted" | "sold";
   sellerAddress: string;
   revision: number;
   issuedAtMs: number;

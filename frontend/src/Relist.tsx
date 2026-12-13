@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { RefreshCw, X } from "lucide-react";
 import type { OfferImage, Receipt } from "hold-and-sold-off-chain";
-import { loadListingPhoto, prepareRelist, type RelistResult } from "./marketplaceClient";
+import { findPublicListing, loadListingPhoto, prepareRelist, type RelistResult } from "./marketplaceClient";
 import type { Market } from "./Marketplace";
 import { rememberSellerLink, sellerLink } from "./listingPreview";
-import { shareUrl } from "./links";
+import { publicOfferPath, shareUrl } from "./links";
 import { chain, checkWalletFunds } from "./preprod";
 import { verifyOffer } from "./runtime";
 import { humanError } from "./status";
@@ -125,6 +125,9 @@ export function RelistItem({ context, market, wallet, receipt, offerId, disabled
   }
 
   const available = result?.status === "available" && result.fragment;
+  const currentLink = available && (result.offer && findPublicListing(market.snapshot, result.offer)
+    ? location.origin + publicOfferPath(result.offer.offerId)
+    : shareUrl(available, "/offer"));
   return <>
     <button className="relist-button" type="button" aria-haspopup="dialog" disabled={disabled}
       onClick={() => void start()}>Relist item</button>
@@ -138,9 +141,9 @@ export function RelistItem({ context, market, wallet, receipt, offerId, disabled
           <Alert danger={Boolean(error || result?.status === "unknown")}>
             {error || (result && result.status !== "ready" && messages[result.status])}
           </Alert>
-          {available && <>
-            <Share id="current-offer" label="Current offer link" value={shareUrl(available, "/offer")} />
-            <a className="button" href={shareUrl(available, "/offer")}>Open current offer</a>
+          {currentLink && <>
+            <Share id="current-offer" label="Current offer link" value={currentLink} />
+            <a className="button" href={currentLink}>Open current offer</a>
           </>}
           {(error || result?.status === "unknown") && <button type="button" onClick={() => {
             request.current?.abort();

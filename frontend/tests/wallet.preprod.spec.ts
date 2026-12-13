@@ -283,7 +283,8 @@ test("shows signed offers to guests and relates only published items to a seller
     published = true;
     await guest.reload();
     await expect(guest.locator(".offer-seller")).toHaveAttribute("href", "/@seller.test");
-    await expect(guest.locator(".offer-more .listing-link")).toHaveAttribute("href", "/offer" + new URL(second).hash);
+    const publicOffer = await verifySignedOffer(new URL(second).hash, { network: "preprod", settingsPolicyId: policyId });
+    await expect(guest.locator(".offer-more .listing-link")).toHaveAttribute("href", "/o/" + publicOffer.offerId.slice(0, 32));
     await expect(guest.getByRole("button", { name: "Share offer" })).toBeVisible();
     expect(photos).toBe(0);
     await guest.getByRole("button", { name: "Enlarge photo" }).click();
@@ -1058,6 +1059,8 @@ test("relist a signed item only after expiry and retry publishing the same new o
   await dialog.getByRole("button", { name: "Sign and retry publication" }).click();
   await expect(notice.getByText("Listing published.")).toBeVisible();
   expect(writes).toEqual([fresh, fresh]);
+  await notice.getByRole("button", { name: "Close" }).click();
+  await expect(dialog.getByLabel("Public offer link")).toHaveValue(/\/o\/[a-f0-9]{32}$/);
   expect(reads).toBe(2);
   expect(await signatureRequests(page)).toBe(3);
   const updated = await verifySignedOffer(fresh, { network: "preprod", settingsPolicyId: policyId });
@@ -1146,4 +1149,152 @@ test("reserved and sold offers show only authorized details and never invite a s
   } finally {
     await buyer.close();
   }
+});
+
+test("hides expired listings and resolves public links to the exact signed replacement", async ({ page, browser }) => {
+  test.setTimeout(110_000);
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  const profile = { sellerAddress, username: "test.store", displayName: "Morgan", createdAtMs: Date.now(), showListings: true };
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const input = page.getByLabel("Signed offer link");
+  const first = new URL(await input.inputValue()).hash;
+  await page.getByLabel("Title").fill("Film camera");
+  await page.getByLabel("Reservation period").selectOption("5");
+  await page.getByRole("button", { name: "Sign and create link" }).click();
+  const second = new URL(await input.inputValue()).hash;
+  const latest = await verifySignedOffer(second, { network: "preprod", settingsPolicyId: policyId });
+  const path = "/o/" + latest.offerId.slice(0, 32);
+  const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await indexer(guest);
+    const history = await reservationLedger(guest, sellerAddress, secondParty, latest.offerId, 30_000_000);
+    history.states = ["released"];
+    let visible = true;
+    await guest.route("**/api/marketplace*", route => route.fulfill({ json: {
+      profiles: [profile], listings: [
+        { sellerAddress, fragment: first, status: "expired", publishedAtMs: Date.now() - 7_200_000 },
+        ...(visible ? [{ sellerAddress, fragment: second, status: "sold", publishedAtMs: Date.now() }] : []),
+      ],
+    } }));
+    await guest.goto(new URL("/", page.url()).href);
+    await expect(guest.locator(".listing-link")).toHaveCount(1);
+    await expect(guest.getByText("Expired", { exact: true })).toHaveCount(0);
+    await expect(guest.getByRole("button", { name: "All 1" })).toBeVisible();
+    await guest.getByRole("button", { name: "Sold 1" }).click();
+    await expect(guest.locator(".listing-link")).toHaveAttribute("href", path);
+    await guest.locator(".listing-link").click();
+    await expect(guest).toHaveURL(new URL(path, page.url()).href);
+    await expect(guest.locator(".offer-image .badge")).toHaveText("Sold");
+    await expect(guest.locator(".offer-info")).not.toContainText(/tADA|addr_test|Seller fee/);
+    await guest.reload();
+    await expect(guest.locator(".offer-image .badge")).toHaveText("Sold");
+    await guest.locator(".offer-seller").click();
+    await expect(guest.locator(".listing-link")).toHaveAttribute("href", path);
+    await expect(guest.getByText("Expired", { exact: true })).toHaveCount(0);
+    visible = false;
+    await guest.goto(new URL(path, page.url()).href);
+    await expect(guest.getByRole("heading", { name: "Listing unavailable" })).toBeVisible();
+    await expect(guest.locator(".offer-page, .offer-image")).toHaveCount(0);
+    await guest.goto(new URL("/", page.url()).href);
+    await expect(guest.getByText("No listings yet")).toBeVisible();
+    await expect(guest.locator(".listing-link")).toHaveCount(0);
+  } finally {
+    await guest.close();
+  }
+});
+
+test("only a paid seller can review the matching signed link and consent to showing the sale once", async ({ page }) => {
+  test.setTimeout(100_000);
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  const profile = { sellerAddress, username: "shop.test", displayName: "Morgan", showListings: true, createdAtMs: Date.now() };
+  let saved = "";
+  const posts: string[] = [];
+  await page.route("**/api/marketplace*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has("image")) return route.fulfill({ status: 404 });
+    if (query.has("seller")) return route.fulfill({ json: { revision: 1, issuedAtMs: Date.now() } });
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      expect(body).toMatchObject({ sellerAddress, action: "sold", revision: 1 });
+      expect(body).not.toHaveProperty("receipt");
+      saved = body.fragment;
+      posts.push(saved);
+      return route.fulfill({ json: { published: true } });
+    }
+    return route.fulfill({ json: { profiles: [profile], listings: saved
+      ? [{ sellerAddress, fragment: saved, status: "sold", publishedAtMs: Date.now() }] : [] } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const input = page.getByLabel("Signed offer link");
+  const original = await input.inputValue();
+  await page.getByLabel("Reservation period").selectOption("5");
+  await page.getByRole("button", { name: "Sign and create link" }).click();
+  const replacement = await input.inputValue();
+  const offer = await verifySignedOffer(new URL(replacement).hash, { network: "preprod", settingsPolicyId: policyId });
+  const ledger = await reservationLedger(page, sellerAddress, secondParty, offer.offerId, 30_000_000);
+  ledger.states = ["released"];
+  const action = page.getByRole("button", { name: "Show in Sold", exact: true });
+  await page.goto(ledger.receipt);
+  await action.click();
+  const dialog = page.getByRole("dialog", { name: "Show in Sold" });
+  const sign = dialog.getByRole("button", { name: "Sign and show in Sold" });
+  await expect(sign).toBeEnabled();
+  await dialog.getByRole("button", { name: "Enlarge photo" }).click();
+  const photo = page.getByRole("dialog", { name: "Item photo preview" });
+  await expect(photo).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(photo).toBeHidden();
+  await expect(sign).toBeEnabled();
+  await page.keyboard.press("Escape");
+  expect(posts).toHaveLength(0);
+  expect(await signatureRequests(page)).toBe(0);
+  await page.evaluate(() => {
+    for (const key of Object.keys(sessionStorage)) if (key.includes("/seller-link/")) sessionStorage.removeItem(key);
+  });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.reload();
+  await action.click();
+  await dialog.getByLabel("Signed offer link").fill(original);
+  await dialog.getByRole("button", { name: "Review sale" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("original signed offer link");
+  await expect(sign).toHaveCount(0);
+  await dialog.getByLabel("Signed offer link").fill(replacement);
+  await dialog.getByRole("button", { name: "Review sale" }).click();
+  await expect(dialog).toContainText("Film camera · 30 tADA");
+  await expect(dialog).toContainText("@shop.test");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy();
+  ledger.states = ["refunded"];
+  await sign.click();
+  await expect(dialog.getByRole("alert")).toContainText("Could not verify");
+  expect(await signatureRequests(page)).toBe(0);
+  ledger.states = ["released"];
+  await sign.evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+  await expect(page.getByText("Your completed sale is now public in Sold.")).toBeVisible();
+  expect(posts).toEqual([new URL(replacement).hash]);
+  expect(await signatureRequests(page)).toBe(1);
+  await expect(page.getByRole("link", { name: "View listing" })).toHaveAttribute("href", "/o/" + offer.offerId.slice(0, 32));
+  await page.reload();
+  await expect(page.getByText("Payment confirmed", { exact: true })).toBeVisible();
+  await expect(action).toHaveCount(0);
+});
+
+test("buyer receipts have no permission to show a completed sale", async ({ page }) => {
+  await indexer(page);
+  const buyer = await injectWallet(page);
+  const ledger = await reservationLedger(page, secondParty, buyer, "98".repeat(32));
+  ledger.states = ["released"];
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto(ledger.receipt);
+  await expect(page.getByRole("heading", { name: "Sold" })).toBeVisible();
+  await expect(page.getByText("Show in Sold")).toHaveCount(0);
+  await connect(page);
+  await expect(page.getByText("Payment confirmed", { exact: true })).toBeVisible();
+  await expect(page.getByText("Show in Sold")).toHaveCount(0);
 });
