@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
+import { marketplaceRelay } from "./server/marketplaceAdapter.mjs";
 import { preprodRelay } from "./server/preprod";
 import { publicSettings } from "./server/config";
 
@@ -16,11 +17,15 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, root, ["DEMETER_", "PREPROD_"]);
   const settings = publicSettings(env);
   const relay = preprodRelay((env.DEMETER_API_KEY ?? "").trim(), fetch, settings);
-  const loopback = { host: "127.0.0.1", port: 4173, strictPort: true, cors: false };
+  const catalog = marketplaceRelay(root, settings, (env.DEMETER_API_KEY ?? "").trim(), mode);
+  const loopback = {
+    host: "127.0.0.1", port: 4173, strictPort: true, cors: false,
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.marketplace/**", "**/server/dist/**"] },
+  };
   const preprod: Plugin = {
     name: "preprod-local",
-    configureServer(server) { server.middlewares.use(relay); },
-    configurePreviewServer(server) { server.middlewares.use(relay); },
+    configureServer(server) { server.middlewares.use(relay); server.middlewares.use(catalog); },
+    configurePreviewServer(server) { server.middlewares.use(relay); server.middlewares.use(catalog); },
   };
   return {
     root,

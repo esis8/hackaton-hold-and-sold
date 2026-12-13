@@ -157,6 +157,39 @@ export function encodeOfferFragment(signed: OfferSignature, image: OfferImage): 
   return fragment;
 }
 
+async function verifyPaymentPayload(
+  serialized: Uint8Array, keyBytes: Uint8Array, addressFor: (payload: Uint8Array) => string,
+): Promise<Uint8Array> {
+  const sign1: unknown = decode(serialized[0] === 0xd2 ? serialized.slice(1) : serialized, strictCbor);
+  const key: unknown = decode(keyBytes, strictCbor);
+  if (!Array.isArray(sign1) || sign1.length !== 4 || !(key instanceof Map)) return badSignature();
+  const [protectedBytes, unprotected, payload, signatureBytes] = sign1;
+  if (!(protectedBytes instanceof Uint8Array) || !(unprotected instanceof Map) ||
+    !(payload instanceof Uint8Array) || !(signatureBytes instanceof Uint8Array) || signatureBytes.length !== 64) {
+    return badSignature();
+  }
+  const headers: unknown = decode(protectedBytes, strictCbor);
+  const publicKey = key.get(-2);
+  if (!(headers instanceof Map) || [...unprotected.keys()].some((label) => headers.has(label)) ||
+    headers.get(1) !== -8 || (unprotected.has("hashed") && unprotected.get("hashed") !== false) ||
+    key.get(1) !== 1 || key.get(3) !== -8 || key.get(-1) !== 6 ||
+    !(publicKey instanceof Uint8Array) || publicKey.length !== 32) return badSignature();
+  const seller = paymentAddress(addressFor(payload));
+  const protectedAddress = headers.get("address");
+  if (!(protectedAddress instanceof Uint8Array) || !sameBytes(seller.bytes, protectedAddress) ||
+    bytesToHex(blake2b(publicKey, { dkLen: 28 })) !== seller.pubKeyHash) return badSignature();
+  const signer = await globalThis.crypto.subtle.importKey("raw", Uint8Array.from(publicKey), "Ed25519", false, ["verify"]);
+  const signBytes = Uint8Array.from(encode(["Signature1", protectedBytes, new Uint8Array(), payload]));
+  if (!await globalThis.crypto.subtle.verify("Ed25519", signer, Uint8Array.from(signatureBytes), signBytes)) return badSignature();
+  return payload;
+}
+
+/** Verify an attached CIP-30 data signature against an independently constructed message. */
+export async function verifyPaymentSignature(address: string, payloadHex: string, proof: OfferSignature) {
+  const payload = await verifyPaymentPayload(fromHex(proof.signature), fromHex(proof.key), () => address);
+  if (bytesToHex(payload) !== payloadHex) badSignature();
+}
+
 export async function verifySignedOffer(
   fragment: string,
   expected: { network: TestNetwork; settingsPolicyId: string },
@@ -171,28 +204,8 @@ export async function verifySignedOffer(
     if (mime !== "image/jpeg" && mime !== "image/webp") badOffer("Invalid thumbnail type.");
     const image = { mime, bytes: unbase64url(thumbnail) } satisfies OfferImage;
     const serialized = unbase64url(signature);
-    const sign1: unknown = decode(serialized[0] === 0xd2 ? serialized.slice(1) : serialized, strictCbor);
-    const key: unknown = decode(unbase64url(coseKey), strictCbor);
-    if (!Array.isArray(sign1) || sign1.length !== 4 || !(key instanceof Map)) return badSignature();
-    const [protectedBytes, unprotected, payload, signatureBytes] = sign1;
-    if (!(protectedBytes instanceof Uint8Array) || !(unprotected instanceof Map) ||
-      !(payload instanceof Uint8Array) || !(signatureBytes instanceof Uint8Array) || signatureBytes.length !== 64) {
-      return badSignature();
-    }
-    const headers: unknown = decode(protectedBytes, strictCbor);
-    const publicKey = key.get(-2);
-    if (!(headers instanceof Map) || [...unprotected.keys()].some((label) => headers.has(label)) ||
-      headers.get(1) !== -8 || (unprotected.has("hashed") && unprotected.get("hashed") !== false) ||
-      key.get(1) !== 1 || key.get(3) !== -8 || key.get(-1) !== 6 ||
-      !(publicKey instanceof Uint8Array) || publicKey.length !== 32) return badSignature();
+    const payload = await verifyPaymentPayload(serialized, unbase64url(coseKey), data => readPayload(data).sellerAddress);
     const terms = readPayload(payload);
-    const seller = paymentAddress(terms.sellerAddress);
-    const protectedAddress = headers.get("address");
-    if (!(protectedAddress instanceof Uint8Array) || !sameBytes(seller.bytes, protectedAddress) ||
-      bytesToHex(blake2b(publicKey, { dkLen: 28 })) !== seller.pubKeyHash) return badSignature();
-    const signer = await globalThis.crypto.subtle.importKey("raw", Uint8Array.from(publicKey), "Ed25519", false, ["verify"]);
-    const signBytes = Uint8Array.from(encode(["Signature1", protectedBytes, new Uint8Array(), payload]));
-    if (!await globalThis.crypto.subtle.verify("Ed25519", signer, Uint8Array.from(signatureBytes), signBytes)) return badSignature();
     if (terms.network !== expected.network) throw new ProtocolError("wrong_network", "This offer belongs to a different network.");
     if (terms.settingsPolicyId !== expected.settingsPolicyId) {
       throw new ProtocolError("terms_changed", "This offer belongs to a different Settings instance.");

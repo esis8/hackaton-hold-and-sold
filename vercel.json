@@ -4,8 +4,12 @@
   "installCommand": "",
   "buildCommand": "bash scripts/build-vercel.sh",
   "outputDirectory": "frontend/dist",
+  "functions": { "api/marketplace.mjs": { "includeFiles": "{frontend/server/dist/marketplace.cjs,scripts/node_modules/**}" } },
   "rewrites": [
     { "source": "/api/cardano/preprod/:resource*", "destination": "/api/preprod" },
+    { "source": "/sell", "destination": "/index.html" },
+    { "source": "/profile", "destination": "/index.html" },
+    { "source": "/@:username", "destination": "/index.html" },
     { "source": "/offer", "destination": "/index.html" },
     { "source": "/reservation", "destination": "/index.html" }
   ],

@@ -32,6 +32,7 @@ test-frontend: build-on-chain build-off-chain
     @just -f frontend/Justfile test
 
 frontend:
+    @npm --prefix scripts ci --include=optional --no-fund --no-audit
     @just -f frontend/Justfile preprod
 
 # --- Aggregate tasks ---

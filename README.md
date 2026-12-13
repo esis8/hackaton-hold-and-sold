@@ -1,10 +1,10 @@
 # Hold & Sold
 
-Hold & Sold helps buyers and sellers trade secondhand goods in person on Cardano. A seller signs an offer and shares a link. The buyer reserves test ADA (tADA) in a smart contract, inspects the item in person and can release payment before the deadline. Once the deadline passes, the buyer can reclaim the full reserved amount if the reservation is still open. The seller should verify the confirmed payment before handing over the item.
+Hold & Sold helps buyers and sellers trade secondhand goods in person on Cardano. A seller signs an offer and shares a link or publishes it in Marketplace. The buyer reserves test ADA (tADA) in a smart contract, inspects the item in person and can release payment before the deadline. Once the deadline passes, the buyer can reclaim the full reserved amount if the reservation is still open. The seller should verify the confirmed payment before handing over the item.
 
 ## Run the app
 
-Use Bash, Node.js 22.12 or later with npm, Aiken 1.1.24 and `just`. Run the commands from the repository root. The project uses MeshJS and ContractsLibrary (Aiken v0.1.0 and MeshJS SDK v0.2.0). The initial commit was generated with cardano-init 0.6.1.
+Use Bash, Node.js 22.13 or later with npm, Aiken 1.1.24 and `just`. Run the commands from the repository root. The project uses MeshJS and ContractsLibrary (Aiken v0.1.0 and MeshJS SDK v0.2.0). The initial commit was generated with cardano-init 0.6.1.
 
 ### Try the simulation
 
@@ -50,11 +50,28 @@ The [Settings transaction](https://preprod.cardanoscan.io/transaction/305aac3e26
 just frontend
 ```
 
-This command builds the blueprint and off-chain package, installs the locked frontend dependencies and starts [the local app](http://127.0.0.1:4173/). The Node server authenticates requests to Demeter at `/api/cardano/preprod`. Keep port 4173 for Preprod. When sharing links between devices, run the same version locally on both devices and use the same loopback address.
+This command builds the blueprint and off-chain package, installs the locked server and frontend dependencies and starts [the local app](http://127.0.0.1:4173/). The Node server authenticates requests to Demeter at `/api/cardano/preprod`. Keep port 4173 for Preprod. When sharing links between devices, run the same version locally on both devices and use the same loopback address.
 
 1. The seller connects a wallet, lists the item, signs the terms and shares the offer link.
 2. A visitor sees the availability of the item. If it is available, the buyer connects a wallet and selects **Review terms**. Check the signed payment address, price, fee and reservation period before signing the reservation.
 3. After confirmation, both parties can open **Purchases & sales** and select **View receipt**. Only the buyer can release payment or request a refund. The seller should check that payment has been confirmed before handing over the item.
+
+### Public and Unlisted offers
+
+A seller can use **Unlisted** at `/sell` without creating a profile. Anyone with the signed link can open it and forward it. Signing the offer creates a portable v1 link with a thumbnail. Choosing **Sign and upload photo** separately authorizes the larger photo for people with that link. Opening or forwarding an offer never adds it to Marketplace.
+
+1. To open a storefront, connect a Preprod wallet and visit `/profile`. Confirm the payment address, choose a unique username and review the public fields before signing. The signature proves control of that address. The seller supplies the name, area, bio and optional photo.
+2. With **Show my listings in the marketplace** enabled, choose **Public** on `/sell`. Sign the offer and then authorize publication of that exact offer and photo. These data signatures do not transfer funds. If storage is unavailable, keep the original signed link.
+3. In a second browser profile on the same site, search by item or seller or open `/@username`. Select a card to open the original signed offer. Its one-hour acceptance window starts with the signed chain time. The 5 or 15 minute reservation period starts separately when the reservation is built.
+4. Turn off listing visibility and sign the profile update to hide the listings and block further presentation photo reads. The profile stays public. Turning visibility back on restores previously authorized Public listings. Unlisted offers stay out of search and storefronts. Existing copies of links, thumbnails and downloaded photos cannot be revoked.
+
+The app optimizes images before upload. Product photos are limited to 1280 px on the longest side and 200 KiB, square avatars to 384 px and 40 KiB. The v1 thumbnail remains capped at 2 KiB. The server decodes the JPEG or WebP, checks dimensions and metadata and verifies the signed content hash. Do not include contact details in public text or images. No personal fields or photos are added to the blockchain.
+
+The catalog stores signed profile data, consent proofs, photo references and timestamps. The server verifies CIP-30 signatures against the action, site, Settings policy, address and content. A five-minute signing window, profile revisions, unique offer IDs and atomic writes prevent replay and conflicting edits. An Unlisted photo read requires a capability derived from the entire signed link. The app checks access on each request and serves the bytes with private, no-store caching. It never returns a Blob URL. Existing v1 links and reservation receipts work independently of presentation photo storage.
+
+The server checks Preprod history in one scan per catalog read. A listing counts as sold only with a matching confirmed payout. An open reservation stays reserved until settled, including when a refund is available. An unexpired offer can reopen after a confirmed refund. Incomplete chain evidence gives an unknown status. The catalog omits buyer information, balances and receipts.
+
+Local Preprod uses SQLite at `.marketplace/catalog.sqlite` and files under `.marketplace/images/`, both ignored by Git and outside the frontend root. Browser sessions on the same running app share this storage. Separate machines running their own servers have independent catalogs. Listing uploads require an active Preprod provider. The simulation remains independent of external storage.
 
 ### Find a purchase or sale
 
@@ -73,16 +90,30 @@ Use separate browser profiles for the seller and buyer. Create two separate offe
 
 ### Deploy the Preprod app on Vercel
 
-Import the repository with the **repository root** as the Root Directory. Use the **Other** framework preset and leave command overrides off. The root `vercel.json` configures the build, static output and direct links to `/offer` and `/reservation`.
+Import the repository with the **repository root** as the Root Directory. Use the **Other** framework preset and leave command overrides off. The root `vercel.json` configures the build, static output and direct links to `/sell`, `/profile`, `/@username`, `/offer` and `/reservation`.
 
 Add `DEMETER_API_KEY` as a **Secret** in the project's Environment Variables for Production. Use a key for a Cardano Preprod Blockfrost port. Redeploy after adding or rotating the key. Only enable the secret in trusted deployments. Never prefix it with `VITE_` or put it in a file tracked by Git.
 
 The build uses the public Preprod Settings defaults from `.env.example`. It verifies the Linux Aiken 1.1.24 download, builds the validators and off-chain package, then installs and builds the frontend. The Vercel Production environment still uses Cardano Preprod. The app is configured for the reservation contract listed above.
 
+### Connect storage in Production
+
+Use dedicated storage for this app. Connect it only to trusted Production deployments. Vite uses local storage. The Vercel handler disables remote storage in Preview and Development. Never use public client prefixes for any storage credential.
+
+1. In Vercel Storage, connect a **private** [Vercel Blob store](https://vercel.com/docs/vercel-blob/private-storage) to the project. With `BLOB_STORE_ID` and Vercel OIDC available, the SDK uses the server identity. The optional `BLOB_READ_WRITE_TOKEN` is an alternative when OIDC and the store ID are unavailable. The server selects one method per request. No browser upload token is needed.
+2. Connect a dedicated [Upstash Redis](https://upstash.com/docs/redis/features/restapi) database with GET and atomic EVAL support. Use the native pair `KV_REST_API_URL` and `KV_REST_API_TOKEN`, or the explicit pair `MARKETPLACE_REDIS_REST_URL` and `MARKETPLACE_REDIS_REST_TOKEN`. A complete explicit pair takes precedence. Credentials from different pairs are never combined. Redis holds signed records and references. The presentation photos and public v1 previews live in private Blob.
+3. Redeploy after changing the connections. Check profile creation, Public and Unlisted uploads and photo visibility in two independent sessions. Confirm that the private Blob store denies direct unauthenticated reads. Missing Redis returns HTTP 503 for Marketplace. Missing Blob blocks new photo uploads and reads. The direct offer and receipt routes remain separate.
+
+The server downloads full photos only on request. An avatar or Unlisted photo needs one write. Public publication adds a second write for the v1 preview. Text edits retain the existing avatar. A warm function reuses up to 128 immutable public previews for five minutes after checking visibility. There are no Blob listings, metadata lookups or automatic upload retries. A failed write across both stores can leave an unreferenced object. Monitor capacity and usage before opening public writes. This demo uses a 2 MiB catalog snapshot and a 288 KiB request limit, including base64 overhead. Configure rate limits, backups and a retention policy for larger deployments.
+
 The server function at `api/preprod.mjs` reads the secret at runtime. It accepts a limited set of read requests, including transaction history for the configured reservation contract. The wallet signs and submits transactions. Same-origin checks help protect browsers. For a public deployment, set request limits in Vercel to protect the provider quota.
 
+After building the off-chain package, run the API tests with the public defaults and simulated services.
+
 ```bash
-node --test test/preprod.test.mjs
+npm --prefix scripts ci --include=optional --no-audit --no-fund
+node --env-file=.env.example --experimental-strip-types scripts/build-marketplace.mjs
+node --test test/preprod.test.mjs test/marketplace.test.mjs
 ```
 
 ## How reservations work

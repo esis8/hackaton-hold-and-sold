@@ -1,15 +1,20 @@
+import { Clock3, FlaskConical, Plus, Store, UserRound } from "lucide-react";
+import { WalletDialog } from "./WalletDialog";
+import { Marketplace } from "./Marketplace";
+import { PhotoScope } from "./Photos";
+import { Profile } from "./Profile";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReservationQuery, SignedOffer } from "hold-and-sold-off-chain";
 import { fixtureConfirmation, fixtureQuote, fixtureSend } from "./fixture";
 import { dateTime, receiptFragment, shareUrl, tada } from "./links";
 import { pendingFrom, readPending, savePending, type Action, type Quote } from "./operation";
 import { accountId, disconnectWallet, previousWallet, rememberWallet, restoreWallet, savedWallet, watchSession } from "./walletSession";
-import { chain, checkWalletFunds, preprodPayer } from "./preprod";
+import { chain, preprodPayer } from "./preprod";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
 import { Alert, Facts, PaymentAddresses, Row } from "./ui";
 import { OfferView, Publish, ReceiptView } from "./views";
 import { humanError } from "./status";
-import { checkIdentity, connect, extensions, signTransaction, WalletChanged, WrongWalletNetwork, type ConnectedWallet } from "./wallet";
+import { checkIdentity, extensions, signTransaction, WalletChanged, WrongWalletNetwork, type ConnectedWallet } from "./wallet";
 
 const confirmLabels: Record<Action, string> = { reserve: "Reserve", release: "Release payment", refund: "Request a refund" };
 
@@ -46,7 +51,8 @@ export function App() {
 
   useEffect(() => {
     if (quote) quotePanel.current?.focus();
-  }, [quote]);
+    else if (pending || stage || error) window.scrollTo({ top: 0 });
+  }, [quote, pending, stage, error]);
 
   useEffect(() => {
     if (simulated) return;
@@ -251,24 +257,47 @@ export function App() {
   const viewingReceipt = path === "/reservation" || location.hash.startsWith("#hsr1=");
   const busy = Boolean(stage || pending || quote || restoring);
 
-  return <>
+  const storefront = path.startsWith("/@") ? path.slice(2).toLowerCase() : undefined;
+  const selling = path === "/sell" || simulated;
+  const profile = path === "/profile";
+  const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : selling ? "/sell" : profile ? "/profile" : "/";
+  const links = [
+    { href: "/", title: "Marketplace", short: "Market", Icon: Store },
+    { href: "/sell", title: simulated ? "Examples" : "List an item", short: "Sell", Icon: Plus },
+    { href: "/reservation", title: simulated || !wallet ? "Verify reservation" : "Purchases & sales", short: "History", Icon: Clock3 },
+    { href: "/profile", title: "Your profile", short: "Profile", Icon: UserRound },
+  ].filter(link=>!simulated || link.href==="/sell" || link.href==="/reservation");
+  const mobileTitle = viewingOffer ? "Offer" : viewingReceipt ? "History" : storefront !== undefined ? "@" + storefront :
+    links.find(link=>link.href===route)?.title;
+  return <PhotoScope account={wallet?.address}>
+    <a className="sr skip" href="#main-content" onClick={event => {
+      event.preventDefault();
+      document.getElementById("main-content")?.focus();
+    }}>Skip to content</a>
     <header className="top">
       <div className="top-inner">
-        <a className="brand" href="/" aria-label="Hold & Sold home"><span className="brand-icon" aria-hidden="true">H<span>·</span>S</span>Hold &amp; Sold</a>
-        <nav aria-label="Main navigation">
-          <a href="/" aria-current={!viewingReceipt && !viewingOffer ? "page" : undefined}>{simulated ? "Examples" : "List an item"}</a>
-          <a href="/reservation" aria-current={viewingReceipt ? "page" : undefined}>{wallet ? "Purchases & sales" : "Verify reservation"}</a>
+        <a className="brand" href="/" aria-label="Hold & Sold home">
+          <picture><source media="(max-width: 959px)" srcSet="/mark.svg" /><img src="/hold-and-sold.svg" alt=""/></picture>
+          <span>{mobileTitle}</span>
+        </a>
+        <nav className="segmented" aria-label="Main navigation">
+          {links.filter(link=>link.href!=="/profile").map(link =>
+            <a key={link.href} href={link.href} aria-current={route === link.href ? "page" : undefined}>{link.title}</a>)}
         </nav>
         <div className={wallet ? "top-actions connected" : "top-actions"}>
-          <span className={simulated ? "network demo" : "network"}><i aria-hidden="true" />{simulated ? "Simulation" : "Preprod"}</span>
-          {!simulated && <button type="button" className="wallet-button" aria-haspopup="dialog"
+          <span className={simulated ? "network demo" : "network"}><FlaskConical />{simulated ? "Simulation" : "Preprod"}<i aria-hidden="true" /></span>
+          {!simulated && <button type="button" className="wallet-button" aria-haspopup="dialog" aria-expanded={walletMenu}
             aria-label={wallet ? "Connected wallet " + walletLabel : undefined}
             disabled={Boolean(stage || publishing || restoring)} onClick={openWallet}>{walletLabel}</button>}
         </div>
       </div>
     </header>
+    <nav className="bottom-nav" aria-label="Mobile navigation">
+      {links.map(({href,short,Icon,title}) => <a key={href} href={href} aria-label={title}
+        aria-current={route===href ? "page" : undefined}><Icon />{simulated ? title : short}</a>)}
+    </nav>
 
-    <main className="shell">
+    <main className="shell" id="main-content" tabIndex={-1}>
       {simulated && <div className="demo-banner">Simulation mode. Signatures, transaction hashes and statuses are examples. No funds move on Preprod.</div>}
       {walletMessage && <Alert danger>{walletMessage}</Alert>}
       {wallet && !wallet.api.cip142 && <label className="check">
@@ -292,7 +321,9 @@ export function App() {
       {viewingOffer ? <OfferView key={linkVersion} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
         : viewingReceipt ? <ReceiptView key={linkVersion} wallet={wallet} walletError={walletError} disabled={busy}
           close={(action, reservation) => void prepare(action, { reservation })} />
-        : <Publish context={shared} />}
+        : selling ? <Publish context={shared} />
+        : profile ? <Profile context={shared} />
+        : <Marketplace address={wallet?.address} username={storefront} />}
 
       {quote && <aside ref={quotePanel} tabIndex={-1} className="panel quote" role="region" aria-label="Review transaction" aria-live="polite">
         <div>
@@ -324,83 +355,7 @@ export function App() {
           setSelectedPreprod(false);
           setWalletMenu(false);
         }} />}
-      <footer><span>Hold &amp; Sold</span><span>{simulated ? "Simulation mode" : "Cardano Preprod · Test tADA"}</span></footer>
+      {(viewingOffer || viewingReceipt || selling) && <footer><span>Hold &amp; Sold</span><span>{simulated ? "Simulation mode" : "Cardano Preprod · Test tADA"}</span></footer>}
     </main>
-  </>;
-}
-
-function WalletDialog({ actions, wallet, selectedPreprod, walletError, choose, disconnect, close }: {
-  selectedPreprod: boolean;
-  walletError(error: unknown): void;
-  actions: ReturnType<typeof extensions>;
-  wallet?: ConnectedWallet;
-  choose(wallet: ConnectedWallet): void;
-  disconnect(): void;
-  close(): void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [output, setOutput] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [waiting, setWaiting] = useState("");
-  const attempt = useRef<AbortController | null>(null);
-  const cancel = () => { attempt.current?.abort(); close(); };
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => attempt.current?.abort();
-  }, []);
-  return <dialog ref={dialog} aria-labelledby="wallet-dialog-title" onCancel={cancel}>
-    <div className="heading-row"><h2 id="wallet-dialog-title">{wallet ? "Wallet" : "Connect your wallet"}</h2>
-      <button type="button" className="quiet" onClick={cancel} aria-label="Close">×</button></div>
-    {wallet && <>
-      <p className="muted">{wallet.name} · Change address</p><code>{wallet.address}</code>
-      <button type="button" className="secondary" disabled={busy} onClick={async () => {
-        setBusy(true);
-        setError("");
-        setOutput(undefined);
-        try {
-          const { control } = await checkWalletFunds(wallet, selectedPreprod);
-          const amount = control.output.amount.find(({ unit }) => unit === "lovelace");
-          if (!amount) throw new Error("Missing lovelace amount.");
-          setOutput(control.input.txHash + "#" + control.input.outputIndex + " · " + tada(BigInt(amount.quantity)));
-        } catch (failure) {
-          walletError(failure);
-          setError(humanError(failure, "Could not check the wallet. Reconnect and try again."));
-        } finally {
-          setBusy(false);
-        }
-      }}>Check Preprod funds</button>
-      {output && <p role="status">Verified unspent output<code>{output}</code></p>}
-    </>}
-    {!actions.length && <p className="muted">Open Hold &amp; Sold in a browser with a CIP-30 wallet extension and select Preprod in the wallet.</p>}
-    {error && <Alert danger>{error}</Alert>}
-    {waiting && <Alert>Waiting for {waiting}. Open your extension and review the connection request.{" "}
-      <button type="button" className="quiet" onClick={cancel}>Stop waiting</button>
-    </Alert>}
-    <div className="wallet-list">{actions.map(([key, extension]) =>
-      <button key={key} type="button" className="secondary" disabled={busy} onClick={async () => {
-        const request = new AbortController();
-        attempt.current = request;
-        setBusy(true);
-        setWaiting(extension.name);
-        setError("");
-        const timeout = window.setTimeout(() => {
-          if (request.signal.aborted) return;
-          request.abort();
-          setError("No authorization received. Close any pending request in your extension, unlock it and try again.");
-          setWaiting("");
-          setBusy(false);
-        }, 60_000);
-        try {
-          const connected = await connect(key, extension, request.signal);
-          if (!request.signal.aborted) choose(connected);
-        } catch (failure) {
-          if (!request.signal.aborted) setError(humanError(failure, "Could not connect. Check your extension and try again."));
-        } finally {
-          window.clearTimeout(timeout);
-          if (!request.signal.aborted) { setWaiting(""); setBusy(false); }
-        }
-      }}>{extension.name}</button>)}</div>
-    {wallet && <button className="quiet" type="button" onClick={disconnect}>Disconnect</button>}
-  </dialog>;
+  </PhotoScope>;
 }

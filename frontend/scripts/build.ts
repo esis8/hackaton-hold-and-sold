@@ -17,6 +17,7 @@ const result = await build({
   absWorkingDir: root,
   entryPoints: ["src/main.tsx"],
   outdir: "dist/assets",
+  loader: { ".woff2": "file" },
   entryNames: "[name]-[hash]",
   target: "es2022",
   jsx: "automatic",

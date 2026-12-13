@@ -1,3 +1,8 @@
+import { Camera, CheckCircle2, LockKeyhole, CircleHelp, Plus, Timer, Link2 } from "lucide-react";
+import { useMarket } from "./Marketplace";
+import { Photo } from "./Photos";
+import { publishListing, saveUnlistedPhoto } from "./marketplaceClient";
+import { Badge } from "./Icons";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   encodeOfferFragment, imageHash, offerPayloadHex, ProtocolError,
@@ -8,9 +13,9 @@ import { WalletReservations } from "./WalletReservations";
 import { Alert, Facts, PaymentAddresses, Row, Share, type WalletContext } from "./ui";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
 import { dateTime, readReceipt, receiptFragment, shareUrl, tada, toLovelace } from "./links";
-import { chain, chainTime, currentTerms, indexedFee, preprodPayer, walletReservations } from "./preprod";
+import { chain, chainTime, checkWalletFunds, currentTerms, indexedFee, preprodPayer, walletReservations } from "./preprod";
 import { fixture } from "./fixture";
-import { imageSource, thumbnail } from "./photo";
+import { preparePhoto, photoInfo, type PreparedPhoto } from "./photo";
 import { humanError, statuses } from "./status";
 import { canClose, ownsAddress, signOffer, type ConnectedWallet } from "./wallet";
 
@@ -18,12 +23,6 @@ const errorLink = "Could not open the listing. Copy the entire link or ask the s
 
 function Heading({ title, subtitle }: { title: string; subtitle: string }) {
   return <div className="intro"><h1>{title}</h1><p>{subtitle}</p></div>;
-}
-
-function Photo({ image, title }: { image?: OfferImage; title: string }) {
-  return <div className="photo">
-    {image ? <img src={imageSource(image)} alt={title} /> : <div className="photo-empty"><span aria-hidden="true">+</span>Your photo will appear here</div>}
-  </div>;
 }
 
 function Terms({ principal, commission, duration }: { principal: bigint; commission: bigint; duration?: number }) {
@@ -36,16 +35,28 @@ function Terms({ principal, commission, duration }: { principal: bigint; commiss
 }
 
 export function Publish({ context }: { context: WalletContext }) {
+  const { snapshot, error: catalogError, retry } = useMarket(!simulated && Boolean(context.wallet));
+  const profile = snapshot?.profiles.find(p => p.sellerAddress === context.wallet?.address);
+  const [consent, setConsent] = useState("");
+  const [published, setPublished] = useState(false);
+  const [uploaded, setUploaded] = useState(false);
+  const [presentation, setPresentation] = useState<PreparedPhoto>();
+  const [uploading, setUploading] = useState(false);
+  const reader = useRef<AbortController | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const upload = useRef<AbortController | null>(null);
+  useEffect(() => () => reader.current?.abort(), []);
+  const publicOffer = Boolean(profile?.showListings && consent === profile.sellerAddress);
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
   const [duration, setDuration] = useState(15);
   const [photo, setPhoto] = useState<OfferImage>();
+  const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
   const [terms, setTerms] = useState<FeeTerms>();
   const [error, setError] = useState("");
   const [termsError, setTermsError] = useState("");
-  const fileVersion = useRef(0);
   const active = useRef(false);
   const estimatedPrice = (() => { try { return toLovelace(price); } catch { return 0n; } })();
 
@@ -60,11 +71,55 @@ export function Publish({ context }: { context: WalletContext }) {
     }
   }, []);
   useEffect(() => { void refreshTerms(); }, [refreshTerms]);
-  useEffect(() => { setLink(""); }, [context.wallet]);
+  useEffect(() => {
+    setLink("");
+    setConsent("");
+    setPublished(false);
+    setUploaded(false);
+    return () => upload.current?.abort();
+  }, [context.wallet]);
+
+  function editDraft() {
+    if (link) setConsent("");
+    setLink("");
+    setPublished(false);
+    setUploaded(false);
+    setError("");
+  }
+
+  async function sendPhoto(wallet: ConnectedWallet, fragment: string) {
+    if (!presentation || upload.current) return;
+    const request = new AbortController();
+    upload.current = request;
+    setError("");
+    setUploading(true);
+    context.setPublishing(true);
+    setWorking(publicOffer ? "Sign once more to publish the offer and photo." : "Sign to upload the optimized photo for this link.");
+    try {
+      if (!wallet.api.cip142 && !active.current) await checkWalletFunds(wallet, context.selectedPreprod);
+      request.signal.throwIfAborted();
+      if (publicOffer) await publishListing(wallet, fragment, presentation, request.signal);
+      else await saveUnlistedPhoto(wallet, fragment, presentation, request.signal);
+      request.signal.throwIfAborted();
+      setPublished(publicOffer);
+      setUploaded(true);
+    } catch (failure) {
+      context.walletError(failure);
+      const status = publicOffer ? "Public listing not confirmed." : "Photo upload not confirmed.";
+      const explanation = request.signal.aborted ? "Upload canceled." :
+        failure instanceof Error ? failure.message : "Check the request in your wallet.";
+      setError(status + " " + explanation + " Check the result before retrying. Your signed link still works with its thumbnail.");
+    } finally {
+      upload.current = null;
+      context.setPublishing(false);
+      setUploading(false);
+      setWorking("");
+    }
+  }
 
   async function publish(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (active.current) return;
+    if (active.current || processing || link) return;
     if (!context.wallet) { context.openWallet(); return; }
     if (!terms) return;
     const wallet = context.wallet;
@@ -72,6 +127,7 @@ export function Publish({ context }: { context: WalletContext }) {
     context.setPublishing(true);
     setError("");
     setLink("");
+    setPublished(false);
     setWorking("Checking Preprod terms…");
     try {
       const headline = title.trim().normalize("NFC");
@@ -104,7 +160,8 @@ export function Publish({ context }: { context: WalletContext }) {
         throw new ProtocolError("invalid_signature", "The wallet signed different terms from those shown.");
       }
       setLink(shareUrl(fragment, "/offer"));
-      rememberListing(signed);
+      rememberListing(signed, wallet);
+      if (publicOffer) await sendPhoto(wallet, fragment);
     } catch (failure) {
       context.walletError(failure);
       setError(humanError(failure, "Could not publish the listing. Check the photo, wallet and provider, then try again."));
@@ -129,50 +186,89 @@ export function Publish({ context }: { context: WalletContext }) {
   </>;
 
   return <>
-    <Heading title="List an item" subtitle="Sign the offer and share the link so the buyer can reserve the item on Preprod." />
+    <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />
     <div className="columns">
       <form className="panel form" onSubmit={(event) => void publish(event)}>
         <h2>Listing details</h2>
         <fieldset disabled={Boolean(working)}>
-          <label htmlFor="title">Title</label>
-          <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); setLink(""); }} placeholder="e.g. Film camera" />
+          <div><label htmlFor="title">Title</label>
+          <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); editDraft(); }} placeholder="e.g. Film camera" /></div>
           <div className="two-fields">
             <div><label htmlFor="price">Price in tADA</label>
-              <input id="price" inputMode="decimal" required value={price} onChange={(event) => { setPrice(event.target.value); setLink(""); }} placeholder="30" /></div>
+              <input id="price" inputMode="decimal" required value={price} onChange={(event) => { setPrice(event.target.value); editDraft(); }} placeholder="30" /></div>
             <div><label htmlFor="duration">Reservation period</label>
-              <select id="duration" value={duration} onChange={(event) => { setDuration(Number(event.target.value)); setLink(""); }}>
+              <select id="duration" value={duration} onChange={(event) => { setDuration(Number(event.target.value)); editDraft(); }}>
                 <option value={15}>15 minutes</option><option value={5}>5 minutes</option>
               </select></div>
           </div>
-          <label htmlFor="photo">Item photo</label>
-          <input id="photo" type="file" accept="image/jpeg,image/webp,image/png" onChange={async (event) => {
-            const version = ++fileVersion.current;
+          <div><label htmlFor="photo">Item photo</label>
+          <input ref={picker} hidden id="photo" type="file" accept="image/jpeg,image/webp,image/png" onChange={async (event) => {
             const file = event.target.files?.[0];
-            setLink("");
-            setError("");
-            setPhoto(undefined);
             if (!file) return;
+            event.target.value = "";
+            reader.current?.abort();
+            const request = new AbortController();
+            reader.current = request;
+            setProcessing(true);
+            setError("");
             try {
-              const result = await thumbnail(file);
-              if (fileVersion.current === version) setPhoto(result);
+              const result = await preparePhoto(file, "product", request.signal);
+              if (request.signal.aborted) return;
+              editDraft();
+              setPhoto(result.thumbnail);
+              setPresentation(result.photo);
             } catch (failure) {
-              if (fileVersion.current === version) setError(humanError(failure, failure instanceof Error ? failure.message : "Choose another photo."));
+              if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : "Choose another photo.");
+            } finally {
+              if (reader.current === request) setProcessing(false);
             }
           }} />
-          <small>The app compresses your photo to a thumbnail of up to 2 KiB for the offer link.</small>
+          <button type="button" className="secondary choose-image" disabled={processing} onClick={()=>picker.current?.click()}>
+            <Camera />{presentation ? "Change item photo" : "Choose a photo"}
+          </button>
+          {processing ? <small>Optimizing on your device… <button type="button" className="text-link" onClick={()=>reader.current?.abort()}>Cancel</button></small>
+            : <small>{presentation ? photoInfo(presentation) + (uploaded ? " · Uploaded" : " · Local preview") :
+              "JPEG, PNG or WebP up to 15 MB. We resize the photo on this device and strip camera metadata."}</small>}
+          </div>
         </fieldset>
+        {context.wallet && !link && <div className="visibility">
+          {profile?.showListings ?
+            <label className="toggle">
+              <span>{publicOffer ? "Public" : "Unlisted"} · Publish on Marketplace as @{profile.username}
+                <small>{publicOffer ? "Your photo, title, wallet address, price and terms will be public. A second signature authorizes publication." :
+                  "Keep this off to stay out of search and your storefront."}</small></span>
+              <input type="checkbox" role="switch" checked={publicOffer} disabled={Boolean(working || link)}
+                onChange={event => { setConsent(event.target.checked ? profile.sellerAddress : ""); }} />
+            </label> :
+            <div className="notice"><Link2/><span>Unlisted · {catalogError ?
+              <>Marketplace unavailable. <button type="button" className="text-link" onClick={retry}>Retry</button></> :
+              snapshot ? <a href="/profile">{profile ? "Manage your listing visibility" : "Create a public profile"}</a> :
+              "Checking your public profile…"}</span></div>}
+        </div>}
+        {!publicOffer && !link && <small>Sign to create an unlisted link with a thumbnail. A separate signature lets you upload the optimized photo. Anyone with your link can forward it.</small>}
         {context.wallet && <div className="address"><span>Payment address</span><code>{context.wallet.address}</code></div>}
         {termsError && <Alert danger>{termsError} <button type="button" className="text-link" onClick={() => void refreshTerms()}>Check fee</button></Alert>}
         {error && <Alert danger>{error}</Alert>}
-        {working && <Alert>{working}</Alert>}
-        <button type="submit" disabled={Boolean(working || (context.wallet && !terms))}>{context.wallet ? "Sign and create link" : "Connect wallet to list"}</button>
+        {working && <Alert>{working} {uploading && <button type="button" className="text-link" onClick={()=>upload.current?.abort()}>Cancel upload</button>}</Alert>}
+        {terms && estimatedPrice > terms.feeLovelace && <div className="mobile-terms">
+          Seller fee on sale · {tada(terms.feeLovelace)}<strong>You receive {tada(estimatedPrice - terms.feeLovelace)}</strong>
+        </div>}
+        {!link && <button type="submit" disabled={Boolean(working || processing || (context.wallet && !terms))}>{context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}</button>}
         {link && <>
+          {published && <Alert>Listing published. <a href={"/@" + profile?.username}>View storefront</a></Alert>}
+          {uploaded && !published && <Alert>Photo uploaded. Anyone with this unlisted link can view and forward it.</Alert>}
+          {!uploaded && presentation && !working && <div className="photo-action">
+            <p>{publicOffer ? "Check your storefront before retrying publication." : "The link already works with its thumbnail. Add the optimized photo without listing it in search."}</p>
+            <button className="secondary" type="button" disabled={processing} onClick={()=>{
+              if (context.wallet) void sendPhoto(context.wallet, new URL(link).hash);
+            }}>{publicOffer ? "Sign and retry publication" : "Sign and upload photo"}</button>
+          </div>}
           <Share label="Signed offer link" value={link} />
           <a className="text-link" href={link}>Open listing</a>
         </>}
       </form>
       <aside className="panel summary">
-        <Photo image={photo} title={title || "Listing preview"} />
+        <Photo image={presentation} title={title || "Listing preview"} />
         <div className="panel-body">
           <h2>{title.trim() || "Preview"}</h2>
           {terms && estimatedPrice > terms.feeLovelace
@@ -223,13 +319,13 @@ export function OfferView({ reserve, disabled, wallet, openWallet }: {
   useEffect(() => {
     if (!wallet || !offer || !status || simulated) return;
     if (ownsAddress(wallet, offer.terms.sellerAddress) || (status === "available" && review)) {
-      rememberListing(offer);
+      rememberListing(offer, wallet);
       return;
     }
     if (status === "available" || status === "unknown") return;
     const request = new AbortController();
     void walletReservations(wallet, request.signal).then((rows) => {
-      if (!request.signal.aborted && rows.some(({ datum }) => datum.offerId === offer.offerId)) rememberListing(offer);
+      if (!request.signal.aborted && rows.some(({ datum }) => datum.offerId === offer.offerId)) rememberListing(offer, wallet);
     }).catch(() => { /* A preview must never block the public status. */ });
     return () => request.abort();
   }, [offer, wallet, status, review]);
@@ -241,6 +337,8 @@ export function OfferView({ reserve, disabled, wallet, openWallet }: {
     onClick={() => retry(n => n + 1)}>Refresh availability</button>;
   const seller = wallet && ownsAddress(wallet, offer.terms.sellerAddress);
   if (!simulated && !seller && (!review || status !== "available")) return <section className="panel form public-state">
+    <div className={"state-symbol " + status}>{status === "available" ? <Plus/> : status === "reserved" ? <LockKeyhole/> :
+      status === "sold" ? <CheckCircle2/> : status === "expired" ? <Timer/> : <CircleHelp/>}</div>
     <h1>{availability[status]}</h1>
     {status === "available" && (wallet
       ? <button type="button" disabled={disabled} onClick={() => setReviewer(wallet)}>Review terms</button>
@@ -253,14 +351,14 @@ export function OfferView({ reserve, disabled, wallet, openWallet }: {
     <Heading title={terms.title} subtitle="Check the price and payment address before preparing the reservation." />
     <div className="columns detail">
       <section className="panel summary">
-        <Photo image={offer.image} title={"Photo of " + terms.title} />
+        <Photo image={offer.image} fragment={simulated ? undefined : location.hash} title={"Photo of " + terms.title} />
         <div className="panel-body"><span className="tag green">Offer signature verified</span>
           <div className="address"><span>Signed payment address</span><code>{terms.sellerAddress}</code></div>
         </div>
       </section>
       <section className="panel form">
         <div className="heading-row"><h2>Reservation terms</h2>
-          <span className={status === "available" ? "tag green" : "tag amber"}>{availability[status]}</span>
+          <Badge status={status}/>
         </div>
         <Terms principal={terms.principalLovelace} commission={terms.feeLovelace} duration={terms.reserveDurationMs} />
         <Facts>
@@ -356,7 +454,7 @@ export function ReceiptView({ wallet, walletError, disabled, close }: {
   const refund = res?.state === "refundable" || res?.state === "refunded";
 
   return <>
-    <Heading title="Verify a reservation" subtitle="Check a shared receipt or connect your wallet to see your purchases and sales." />
+    <Heading title={wallet && !receipt ? "Purchases & sales" : "Verify a reservation"} subtitle={wallet ? "Review your activity on Preprod or verify a shared receipt." : "Check a shared receipt or connect your wallet to see your purchases and sales."} />
     {!simulated && wallet && !receipt && <WalletReservations key={wallet.addressHex} wallet={wallet}
       walletError={walletError} disabled={disabled || loading} open={lookup} />}
     {!simulated && wallet && receipt && <p className="receipt-back"><a className="text-link" href="/reservation">All purchases and sales</a></p>}
@@ -364,6 +462,7 @@ export function ReceiptView({ wallet, walletError, disabled, close }: {
     {error && <Alert danger>{error}</Alert>}
     {loading && <Alert>Checking reservation…</Alert>}
     {receipt && res && !participant && <section className="panel form public-state">
+      <div className="state-symbol">{live ? <LockKeyhole/> : closed ? <CheckCircle2/> : <CircleHelp/>}</div>
       <h2>{live ? "Reserved" : res.state === "released" ? "Sold" :
         res.state === "refunded" ? "Reservation closed without a sale" : "Status unknown"}</h2>
       <p className="muted">Only the buyer and seller can view receipt details here.</p>

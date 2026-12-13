@@ -14,16 +14,16 @@ type Props = {
   walletError(error: unknown): void;
 };
 
-function ReservationRow({ row, purchase, disabled, open }: Pick<Props, "disabled" | "open"> & {
+function ReservationRow({ row, purchase, disabled, open, wallet }: Pick<Props, "disabled" | "open" | "wallet"> & {
   row: WalletReservation; purchase: boolean;
 }) {
   const { datum, state, ref, closingTxHash } = row;
-  const preview = listingPreview(datum.offerId);
+  const preview = listingPreview(datum.offerId, wallet);
   const other = purchase ? datum.seller : datum.buyer;
   const receipt = receiptFragment({ version: 1, network: "preprod", ref, closingTxHash });
   const status = statuses[state];
   return <li className="reservation-item">
-    {preview ? <img src={preview.photo} alt="" /> : <span className="item-placeholder" aria-hidden="true">H·S</span>}
+    {preview ? <img src={preview.photo} alt="" /> : <span className="item-placeholder" aria-hidden="true"><img src="/mark.svg" alt="" /></span>}
     <div className="item-summary">
       <strong>{preview?.title ?? ("Reservation " + ref.slice(0, 10) + "…" + ref.slice(-7))}</strong>
       {!preview && <small>Photo and title not saved in this profile</small>}
@@ -73,7 +73,7 @@ export function WalletReservations({ wallet, disabled, open, walletError }: Prop
       return <section key={role} aria-label={label}>
         <h3>{label} <span>{items.length.toLocaleString("en-US")}</span></h3>
         {items.length ? <ul>{items.map(row =>
-          <ReservationRow key={row.ref} row={row} purchase={purchase} disabled={disabled} open={open} />)}
+          <ReservationRow wallet={wallet} key={row.ref} row={row} purchase={purchase} disabled={disabled} open={open} />)}
         </ul> : <p className="muted">No {label.toLowerCase()} for this wallet.</p>}
       </section>;
     })}

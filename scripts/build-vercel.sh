@@ -2,8 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Only the server function needs this credential.
-unset DEMETER_API_KEY
+# Credentials belong to server functions at runtime only.
+unset DEMETER_API_KEY MARKETPLACE_REDIS_REST_URL MARKETPLACE_REDIS_REST_TOKEN KV_REST_API_URL KV_REST_API_TOKEN
+unset BLOB_READ_WRITE_TOKEN BLOB_STORE_ID VERCEL_OIDC_TOKEN
 tools="$(mktemp -d)"
 archive="aiken-x86_64-unknown-linux-musl"
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -15,8 +16,10 @@ tar -xzf "$tools/aiken.tar.gz" -C "$tools" --no-same-owner --strip-components=1 
 (cd on-chain && "$tools/aiken" build)
 cp on-chain/plutus.json blueprint/plutus.json
 
+npm --prefix scripts ci --include=optional --no-audit --no-fund
 npm --prefix off-chain ci --include=dev --no-audit --no-fund
 npm --prefix off-chain run build
+node --env-file=.env.example --experimental-strip-types scripts/build-marketplace.mjs
 npm --prefix frontend ci --include=dev --no-audit --no-fund
 npm --prefix frontend run typecheck
 

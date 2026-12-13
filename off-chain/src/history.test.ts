@@ -1,5 +1,6 @@
-import { pubKeyAddress, scriptAddress, serializeAddressObj, serializeData, type IFetcher } from "@meshsdk/core";
-import { describe, expect, it } from "vitest";
+import { mConStr0, mConStr1, pubKeyAddress, scriptAddress, serializeAddressObj, serializeData, type IFetcher } from "@meshsdk/core";
+import { readMarketStatus } from "./marketplace.js";
+import { describe, expect, it, vi } from "vitest";
 import { HoldAndSold, type SignedOffer } from "./index.js";
 import { markerName, reservationDatum, taggedPayout } from "./reservation-codec.js";
 
@@ -76,6 +77,68 @@ function fixture() {
 }
 
 describe("wallet history and public offer status", () => {
+  it("reads one public history for several listings and never reports a refund as a sale", async () => {
+    const f = fixture();
+    const second = { ...offer, offerId: "aa".repeat(32) };
+    expect(await f.app.queryOfferStatuses([offer, second])).toEqual({
+      now: now * 1000, results: [{ status: "reserved", reservedUntilMs: deadlineMs }, { status: "available" }],
+    });
+    expect(f.requests.filter(path => path.includes("/transactions?"))).toHaveLength(1);
+    f.close(true);
+    expect((await f.app.queryOfferStatuses([offer])).results).toEqual([{ status: "available" }]);
+    f.time(now + 3601);
+    expect((await f.app.queryOfferStatuses([offer])).results).toEqual([{ status: "expired" }]);
+  });
+
+  it("checks the indexed network, active fee, freshness and marker payouts before reporting market status", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000);
+    try {
+      const f = fixture();
+      let magic = 1;
+      let fee = 5_000_000n;
+      let blockTime = now;
+      let outage = false;
+      const other = { ...offer, offerId: "ab".repeat(32) };
+      const upstream: typeof fetch = async (url, init) => {
+        const path = String(url).split("/api/v0/")[1];
+        expect(new Headers(init?.headers).get("project_id")).toBe("simulated");
+        expect(path).not.toContain(seller);
+        if (outage) return new Response(null, { status: 503 });
+        if (path === "genesis") return Response.json({ network_magic: magic });
+        if (path === "blocks/latest") return Response.json({ time: blockTime });
+        if (path.startsWith("addresses/" + settings.address + "/utxos/")) {
+          const terms = mConStr0([mConStr0([fee, datum.platformKeyHash])]);
+          return Response.json([{
+            address: settings.address, tx_hash: "ce".repeat(32), output_index: 0,
+            amount: [coin("2000000"), { unit: settings.policyId + settings.tokenName, quantity: "1" }],
+            inline_datum: serializeData(mConStr0([terms, mConStr1([]), mConStr1([])])),
+          }]);
+        }
+        if (path.includes("/transactions?")) return Response.json(f.transactions);
+        if (path.includes("/utxos?")) return Response.json(f.transactions.length === 1 ? [{ ...f.locked, tx_hash: origin }] : []);
+        const [, id, field] = path.split("/");
+        return Response.json(field ? f.io.get(id) : { hash: id, block: "ff".repeat(32), valid_contract: true });
+      };
+      const read = () => readMarketStatus([offer, other], settings, "simulated", upstream);
+      expect((await read()).results).toEqual([{ status: "reserved", reservedUntilMs: deadlineMs }, { status: "available" }]);
+      const outputs = f.close(false);
+      expect((await read()).results[0]).toEqual({ status: "sold" });
+      fee++;
+      expect((await read()).results).toEqual([{ status: "sold" }, { status: "unknown" }]);
+      outputs[0].amount = [coin("1")];
+      expect((await read()).results[0]).toEqual({ status: "unknown" });
+      blockTime -= 301;
+      await expect(read()).rejects.toThrow("Stale");
+      magic = 2;
+      await expect(read()).rejects.toThrow("Preprod");
+      outage = true;
+      await expect(read()).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reconstructs a sale without a receipt or consumed_by_tx, matching payment credentials locally", async () => {
     const { app, close, requests } = fixture();
     close(false);

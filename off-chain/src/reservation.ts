@@ -148,18 +148,31 @@ export class HoldAndSold {
 
   /** Return only availability for a verified listing, never another wallet's receipt. */
   async queryOfferStatus(offer: SignedOffer, signal?: AbortSignal): Promise<OfferStatus> {
-    const { terms, offerId } = offer;
-    if (terms.network !== this.deployment.network || terms.settingsPolicyId !== this.deployment.settings.policyId) {
-      throw new ProtocolError("wrong_network", "The offer belongs to a different deployment.");
+    return (await this.queryOfferStatuses([offer], signal)).results[0].status;
+  }
+
+  /** One consistent history scan for the catalog, with no buyer or receipt data in the result. */
+  async queryOfferStatuses(offers: readonly SignedOffer[], signal?: AbortSignal) {
+    const byId = new Map(offers.map(offer => [offer.offerId, offer.terms]));
+    for (const { terms } of offers) {
+      if (terms.network !== this.deployment.network || terms.settingsPolicyId !== this.deployment.settings.policyId) {
+        throw new ProtocolError("wrong_network", "The offer belongs to a different deployment.");
+      }
     }
-    const { entries, now } = await this.history(datum =>
-      datum.offerId === offerId && datum.seller === terms.sellerAddress &&
-      datum.principalLovelace === terms.principalLovelace && datum.feeLovelace === terms.feeLovelace &&
-      datum.platformKeyHash === terms.platformKeyHash, signal);
-    if (entries.some(item => item.state === "released")) return "sold";
-    if (entries.some(item => item.state === "reserved" || item.state === "refundable")) return "reserved";
-    if (entries.some(item => item.state !== "refunded")) return "unknown";
-    return now >= terms.expiresAtMs ? "expired" : "available";
+    const { entries, now } = await this.history(datum => {
+      const terms = byId.get(datum.offerId);
+      return !!terms && datum.seller === terms.sellerAddress && datum.principalLovelace === terms.principalLovelace &&
+        datum.feeLovelace === terms.feeLovelace && datum.platformKeyHash === terms.platformKeyHash;
+    }, signal);
+    const results = offers.map(({ offerId, terms }): { status: OfferStatus; reservedUntilMs?: number } => {
+      const rows = entries.filter(entry => entry.datum.offerId === offerId);
+      if (rows.some(item => item.state === "released")) return { status: "sold" };
+      const open = rows.filter(item => item.state === "reserved" || item.state === "refundable");
+      if (open.length) return { status: "reserved", reservedUntilMs: Math.max(...open.map(item => item.datum.deadlineMs)) };
+      if (rows.some(item => item.state !== "refunded")) return { status: "unknown" };
+      return { status: now >= terms.expiresAtMs ? "expired" : "available" };
+    });
+    return { now, results };
   }
 
   async buildReserve(fragment: string, payer: PayerSnapshotInput): Promise<UnsignedReservationTx> {

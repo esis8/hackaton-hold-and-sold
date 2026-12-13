@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Check, Info, PackageOpen, Pencil, X } from "lucide-react";
+import { Avatar, CatalogFeedback, useMarket } from "./Marketplace";
+import { CopyButton, Empty } from "./Icons";
+import { savePublicProfile, usernameAvailable, type MarketListing, type PublicProfile, type PublicProfileInput } from "./marketplaceClient";
+import { checkWalletFunds } from "./preprod";
+import { preparePhoto, photoInfo, imageSource } from "./photo";
+import { Alert, type WalletContext } from "./ui";
+
+const usernameFormat = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
+
+export function Profile({ context }: { context: WalletContext }) {
+  const { wallet } = context;
+  const { snapshot, error, retry } = useMarket(Boolean(wallet));
+  if (!wallet) return <Empty title="Your public profile">
+    <p>Connect a Preprod wallet to create or edit your profile. You can still sell by unlisted link without a profile.</p>
+    <button type="button" onClick={context.openWallet}>Connect to manage profile</button>
+  </Empty>;
+  if (!snapshot) return <CatalogFeedback error={error} retry={retry} />;
+  const profile = snapshot.profiles.find(p => p.sellerAddress === wallet.address);
+  const items = snapshot.listings.filter(row => row.profile.sellerAddress === wallet.address);
+  return <Editor key={wallet.address} context={context} profile={profile} items={items} refresh={retry}/>;
+}
+
+function Editor({ context, profile, items, refresh }: {
+  refresh(): void;
+  context: WalletContext; profile?: PublicProfile; items: MarketListing[];
+}) {
+  const wallet = context.wallet!;
+  const [draft, setDraft] = useState<PublicProfileInput>(profile ?? {username:"", displayName:"", showListings:true});
+  const [saved, setSaved] = useState<PublicProfile>();
+  const original = saved ?? profile;
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [photoDetails, setPhotoDetails] = useState("");
+  const reader = useRef<AbortController | null>(null);
+  const upload = useRef<AbortController | null>(null);
+  useEffect(() => () => { reader.current?.abort(); upload.current?.abort(); }, []);
+  const [check, setCheck] = useState({name:"", state:""});
+  const [attempt, retry] = useState(0);
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const lock = useRef(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const { username, displayName, area = "", bio = "", photo, showListings } = draft;
+  const valid = usernameFormat.test(username);
+  const status = !valid ? "" : username === original?.username ? "Yours" : check.name === username ? check.state : "Checking…";
+  const ready = status === "Available" || status === "Yours";
+  const link = "/@" + username;
+  function update(input: Partial<PublicProfileInput>) {
+    setDone(false);
+    setError("");
+    setDraft(current => ({...current, ...input}));
+  }
+  useEffect(() => {
+    if (!valid || username === original?.username) return;
+    const request = new AbortController();
+    const checkName = () => {
+      if (document.hidden || request.signal.aborted) return;
+      document.removeEventListener("visibilitychange", checkName);
+      void usernameAvailable(username,request.signal).then(ok => {
+        if (!request.signal.aborted) setCheck({name:username, state:ok ? "Available" : "Taken"});
+      }).catch(() => {
+        if (!request.signal.aborted) setCheck({name:username, state:"Check failed"});
+      });
+    };
+    const timer = window.setTimeout(() => {
+      if (document.hidden) document.addEventListener("visibilitychange", checkName);
+      else checkName();
+    }, 350);
+    return () => { document.removeEventListener("visibilitychange", checkName); window.clearTimeout(timer); request.abort(); };
+  }, [username, valid, original?.username, attempt]);
+
+  async function save() {
+    if (lock.current || !ready || processing) return;
+    lock.current = true;
+    const request = new AbortController();
+    upload.current = request;
+    setWorking(true);
+    context.setPublishing(true);
+    setError("");
+    setDone(false);
+    confirmation.current?.close();
+    try {
+      if (!wallet.api.cip142) await checkWalletFunds(wallet, context.selectedPreprod);
+      const result = await savePublicProfile(wallet, draft, request.signal);
+      request.signal.throwIfAborted();
+      setSaved(result);
+      setDraft(result);
+      setPhotoDetails("");
+      setDone(true);
+      refresh();
+    } catch (failure) {
+      context.walletError(failure);
+      setError(request.signal.aborted ? "Request canceled. Check your public profile before trying again." :
+        failure instanceof Error ? failure.message : "Profile signature was not completed. Review your wallet and try again.");
+    } finally {
+      context.setPublishing(false);
+      setWorking(false);
+      lock.current = false;
+      upload.current = null;
+    }
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!displayName.trim()) return setError("Enter your display name.");
+    if (ready && !processing && !working) confirmation.current?.showModal();
+  }
+  const visible = showListings ? items.filter(row => row.status === "available" || row.status === "reserved") : [];
+  const action = original ? "Sign and update profile" : "Sign and publish profile";
+  return <>
+    <div className="intro"><h1>{original ? "Edit your public profile" : "Create your public profile"}</h1>
+      <p>Buyers can find all your listings in one place. Your wallet signs the profile to confirm you control its address.</p>
+    </div>
+    <div className="columns profile-columns">
+      <form className="panel form" onSubmit={submit}>
+        <fieldset disabled={working}>
+          <div className="profile-photo"><Avatar profile={{...draft, sellerAddress:wallet.address}}/><div>
+            <strong>Profile photo</strong><small>Optional · square crop up to 384 px and 40 KiB</small>
+            <input type="file" accept="image/jpeg,image/png,image/webp" ref={picker} hidden aria-label="Profile photo"
+              onChange={async event=>{
+                const file = event.target.files?.[0];
+                if (!file) return;
+                event.target.value = "";
+                const request = new AbortController();
+                reader.current = request;
+                setProcessing(true);
+                try {
+                  const result = await preparePhoto(file, "avatar", request.signal);
+                  if (!request.signal.aborted) {
+                    setPhotoDetails(photoInfo(result.photo));
+                    update({ photo:result.photo, photoRef:undefined });
+                  }
+                } catch (failure) {
+                  if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : "Choose another photo.");
+                } finally {
+                  if (reader.current === request) setProcessing(false);
+                }
+              }}/>
+            <button className="text-link" type="button" onClick={()=>picker.current?.click()} disabled={processing}>
+              {processing ? "Processing…" : photo || draft.photoRef ? "Change photo" : "Upload photo"}</button>
+            {processing && <button type="button" className="text-link" onClick={()=>reader.current?.abort()}>Cancel</button>}
+            {(photo || draft.photoRef) && <button type="button" disabled={processing} className="text-link"
+              onClick={()=>{ update({photo:undefined, photoRef:undefined}); setPhotoDetails(""); }}>Remove</button>}
+            {photoDetails && <small>{photoDetails} · Preview only until you sign.</small>}
+          </div></div>
+          <label>Display name<input autoComplete="nickname" maxLength={60} required value={displayName} onChange={e=>update({displayName:e.target.value})}/></label>
+          <div><label htmlFor="username">Username</label>
+            <div className={"handle " + (ready ? "valid" : "")}><span>@</span>
+              <input id="username" required autoCapitalize="none" autoComplete="off" spellCheck={false} aria-describedby="handle-help"
+                value={username} maxLength={30} onChange={e=>update({username:e.target.value.trim().replace(/^@/, "").toLowerCase()})} />
+              <span role="status">{ready && <Check />}{status}</span>
+            </div>
+            <small id="handle-help">{!valid ? "Use 3–30 letters, numbers, dots, underscores or hyphens. Start and end with a letter or number." :
+              status === "Taken" ? "Choose a different username." : location.host + link}</small>
+            {status === "Check failed" && <button type="button" className="text-link" onClick={()=>retry(n=>n+1)}>Check again</button>}
+          </div>
+          <label>Area <span className="muted">(optional)</span><input maxLength={80} value={area} onChange={e=>update({area:e.target.value})}/></label>
+          <div><div className="heading-row"><label htmlFor="bio">About you</label><small>{bio.length} / 160</small></div>
+            <textarea id="bio" maxLength={160} rows={3} value={bio} onChange={e=>update({bio:e.target.value})} />
+          </div>
+          <label className="toggle">
+            <span>Show my listings in the marketplace<small>{showListings ?
+              "Only offers you choose to publish appear on your profile and in search." :
+              "Your profile stays public. Listings will be hidden until you turn this back on."}</small></span>
+            <input type="checkbox" role="switch" checked={showListings} onChange={e=>update({showListings:e.target.checked})} />
+          </label>
+          <div className="notice"><Info /><span>Linked to <code>{wallet.address.slice(0,14)}…{wallet.address.slice(-5)}</code>.
+            Your address and profile will be public. Don’t add phone numbers or your home address.</span></div>
+          {error && <Alert danger>{error}</Alert>}
+          <button type="submit" disabled={!ready || processing || !displayName.trim() || done}><Pencil />{working ? "Waiting for wallet…" : action}</button>
+        </fieldset>
+        {working && <button type="button" className="secondary" onClick={()=>upload.current?.abort()}>Cancel request</button>}
+        {done && <Alert>Profile published. <a href={link}>View profile</a></Alert>}
+        {original && <div className="buttons"><a className="text-link" href={"/@" + original.username}>Open storefront</a>
+          <CopyButton label="Share profile" share value={location.origin + "/@" + original.username}/></div>}
+      </form>
+      <aside className="preview"><h2>How buyers see it</h2>
+        <div className="panel">
+          <div className="profile-photo"><Avatar profile={{...draft, sellerAddress:wallet.address}}/><div><h3>{displayName || "Your name"}</h3>
+            <span className="muted">@{username || "username"}{area && " · " + area}</span></div></div>
+          {bio && <p>{bio}</p>}
+          <div className="preview-items">{visible.slice(0,3).map(({offer,fragment})=>
+            <a key={offer.offerId} href={"/offer" + fragment}>{offer.image && <img src={imageSource(offer.image)} alt={offer.terms.title}/>}</a>)}
+            {!visible.length && <PackageOpen />}</div>
+          <small>{!showListings ? "Your listings are hidden." : visible.length ? visible.length + (visible.length === 1 ? " active listing" : " active listings") :
+            "Your public listings will appear here."}</small>
+        </div>
+      </aside>
+    </div>
+    <dialog ref={confirmation} aria-label="Confirm public profile" className="confirmation">
+      <div className="form"><div className="heading-row"><h2>Confirm public profile</h2>
+        <button className="quiet" aria-label="Close" onClick={()=>confirmation.current?.close()}><X /></button></div>
+        <p>Publish {displayName.trim()} as @{username} with this wallet address?</p><code>{wallet.address}</code>
+        <p>{showListings ? "Previously published listings will be visible." : "All listings will be hidden."} {photo && "Your optimized photo will be uploaded. "}Your profile remains public. This data signature does not move funds.</p>
+        <div className="buttons"><button className="secondary" onClick={()=>confirmation.current?.close()}>Cancel</button>
+          <button onClick={()=>void save()}>Confirm and sign</button></div>
+      </div>
+    </dialog>
+  </>;
+}

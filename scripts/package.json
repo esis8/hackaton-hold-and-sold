@@ -1,0 +1,13 @@
+{
+  "name": "hold-and-sold-marketplace-server",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0",
+    "@vercel/oidc": "3.8.10",
+    "sharp": "0.35.6"
+  }
+}

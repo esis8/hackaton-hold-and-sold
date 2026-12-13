@@ -166,7 +166,7 @@ test("connects and detects account changes before Settings is configured", async
   page.on("request", (request) => {
     if (request.url().includes("/api/cardano/")) requests.push(request.url());
   });
-  await page.goto("http://127.0.0.1:4183/");
+  await page.goto("http://127.0.0.1:4183/sell");
   const setup = page.getByRole("alert").filter({ hasText: "Preprod Settings is not configured" });
   await expect(setup).toBeVisible();
   await page.getByRole("button", { name: "Check fee" }).click();
@@ -192,7 +192,7 @@ test("connects and detects account changes before Settings is configured", async
 test("an inactive Settings instance does not tell the seller to replace a link", async ({ page }) => {
   await indexer(page);
   await page.route("**/addresses/**/utxos/**", (route) => route.fulfill({ json: [] }));
-  await page.goto("/");
+  await page.goto("/sell");
   await expect(page.getByRole("alert")).toContainText("No active Settings");
   await expect(page.getByRole("alert")).not.toContainText(/ask the seller/i);
 });
@@ -200,7 +200,7 @@ test("an inactive Settings instance does not tell the seller to replace a link",
 test("verifies a signature offline and shows the terms only after checking availability", async ({ page, browser }) => {
   await indexer(page);
   const address = await injectWallet(page);
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
@@ -235,7 +235,7 @@ test("verifies a signature offline and shows the terms only after checking avail
 test("carries the active 5 tADA fee from the listing preview into the signed offer", async ({ page, browser }) => {
   await indexer(page, 200, 1, 5_000_000);
   await injectWallet(page);
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
@@ -260,7 +260,7 @@ test("carries the active 5 tADA fee from the listing preview into the signed off
 test("asks the buyer for a new offer if the signed fee changed", async ({ page }) => {
   await indexer(page);
   await injectWallet(page);
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
@@ -282,7 +282,7 @@ test("rejects a wallet output whose amount differs from the Preprod index", asyn
   await page.route("**/addresses/" + address + "/utxos?*", (route) => route.fulfill({ json: [{
     tx_hash: "b1".repeat(32), output_index: 0, address, amount: [{ unit: "lovelace", quantity: "1" }],
   }] }));
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   await expect(page.getByRole("alert")).toContainText("No matching UTxOs");
@@ -292,7 +292,7 @@ test("rejects a wallet output whose amount differs from the Preprod index", asyn
 test("explains why the CIP-8 signature was rejected", async ({ page }) => {
   await indexer(page);
   await injectWallet(page, { reject: true });
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   await expect(page.getByRole("alert")).toContainText("rejected the offer signature");
@@ -303,7 +303,7 @@ for (const options of [{ magic: 2 }, { networkId: 1 }]) {
   test("blocks connections with network identifier " + (options.networkId ?? options.magic), async ({ page }) => {
     await indexer(page);
     await injectWallet(page, options);
-    await page.goto("/");
+    await page.goto("/sell");
     await connect(page);
     await expect(page.getByRole("dialog").getByRole("alert")).toContainText(/Preprod|testnet/);
     await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
@@ -313,7 +313,7 @@ for (const options of [{ magic: 2 }, { networkId: 1 }]) {
 test("detects an account change before signing", async ({ page }) => {
   await indexer(page);
   await injectWallet(page);
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await expect(page.getByText("Payment address", { exact: true })).toBeVisible();
   await page.evaluate(() => { (window as unknown as { changeAccount: boolean }).changeAccount = true; });
@@ -329,7 +329,7 @@ test("checks the account again after the last provider call and before signData"
     await page.evaluate(() => { (window as unknown as { changeAccount: boolean }).changeAccount = true; });
     await route.fallback();
   });
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   await expect(page.getByRole("alert").first()).toContainText(/changed/i);
@@ -347,7 +347,7 @@ test("distinguishes a provider outage from a spent output", async ({ page }) => 
 test("a wallet without CIP-142 requires network confirmation and an indexed output", async ({ page }) => {
   await indexer(page);
   await injectWallet(page, { cip142: false });
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   await expect(page.getByRole("alert").last()).toContainText("selected Preprod");
@@ -361,7 +361,7 @@ test("a wallet without CIP-142 requires network confirmation and an indexed outp
 test("checks a wallet UTxO against the Preprod indexer without CIP-142", async ({ page }) => {
   await indexer(page);
   await injectWallet(page, { cip142: false, funded: true });
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await page.getByRole("checkbox", { name: /I selected Preprod/ }).check();
   await completeDraft(page);
@@ -411,7 +411,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
   test.setTimeout(150_000);
   await indexer(page);
   await injectWallet(page);
-  await page.goto("/");
+  await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
@@ -525,4 +525,108 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
   } finally {
     await profile.close();
   }
+});
+
+test("opens the marketplace on mobile, uses the filters and recovers from a read failure", async ({ page }) => {
+  let unavailable = true;
+  await page.route("**/api/marketplace*", route => unavailable
+    ? route.fulfill({ status: 503, json: { message: "Try again shortly." } })
+    : route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Marketplace unavailable" })).toBeVisible();
+  unavailable = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("No listings yet")).toBeVisible();
+  const open = page.getByRole("button", { name: "Filter and sort" });
+  await open.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("combobox", { name: "Price in tADA" }).selectOption({ label: "Under 25" });
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(open).toHaveAttribute("data-active", "true");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("requires explicit publication consent and retains an unlisted link if listing publication fails", async ({ page }) => {
+  await indexer(page, 200, 1, 5_000_000);
+  const sellerAddress = await injectWallet(page);
+  const profile = { sellerAddress, username: "seller.test", displayName: "Seller", createdAtMs: Date.now(), showListings: true };
+  let requests = 0;
+  await page.route("**/api/marketplace*", route => {
+    if (route.request().method() === "POST") {
+      requests++;
+      expect(route.request().postDataJSON()).toMatchObject({ sellerAddress, action: "publish", revision: 1 });
+      return route.fulfill({ status: 409, json: { message: "Review the profile again." } });
+    }
+    if (new URL(route.request().url()).searchParams.has("seller")) {
+      return route.fulfill({ json: { revision: 1, issuedAtMs: Date.now() } });
+    }
+    return route.fulfill({ json: { profiles: [profile], listings: [] } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  const consent = page.getByRole("switch");
+  await expect(consent).not.toBeChecked();
+  await completeDraft(page);
+  const field = page.getByLabel("Signed offer link");
+  await expect(field).toHaveValue(/\/offer#hs1=/);
+  expect(requests).toBe(0);
+  expect(await signatureRequests(page)).toBe(1);
+  await page.getByLabel("Title").fill("Second item");
+  await consent.check();
+  await page.getByRole("button", { name: "Sign and publish listing" }).click();
+  await expect(page.getByRole("alert")).toContainText("Public listing not confirmed");
+  await expect(field).toHaveValue(/\/offer#hs1=/);
+  expect(requests).toBe(1);
+  expect(await signatureRequests(page)).toBe(3);
+  await page.getByLabel("Title").fill("Third item");
+  await expect(consent).not.toBeChecked();
+});
+
+test("optimizes an unlisted photo locally and asks separately before upload", async ({ page }) => {
+  await indexer(page, 200, 1, 5_000_000);
+  await injectWallet(page);
+  const uploads: { action: string; file: { mime: string; data: string }; fragment: string }[] = [];
+  await page.route("**/api/marketplace*", route => {
+    if (route.request().method() === "POST") {
+      uploads.push(route.request().postDataJSON());
+      return route.fulfill({ status: 503, json: { message: "Photo storage unavailable." } });
+    }
+    if (new URL(route.request().url()).searchParams.has("clock")) {
+      return route.fulfill({ json: { revision: 0, issuedAtMs: Date.now() } });
+    }
+    return route.fulfill({ json: { profiles: [], listings: [] } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  await page.getByLabel("Title").fill("Framed print");
+  await page.getByLabel("Price in tADA").fill("30");
+  const source = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1800;
+    canvas.height = 900;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#154162";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL().split(",")[1];
+  });
+  await page.getByLabel("Item photo").setInputFiles({ name: "print.png", mimeType: "image/png", buffer: Buffer.from(source, "base64") });
+  await expect(page.getByText(/1280 × 640 px.*Local preview/)).toBeVisible();
+  expect(uploads).toHaveLength(0);
+  await page.getByRole("button", { name: "Sign and create link" }).click();
+  const link = page.getByLabel("Signed offer link");
+  const value = await link.inputValue();
+  expect(uploads).toHaveLength(0);
+  expect(await signatureRequests(page)).toBe(1);
+  await page.getByRole("button", { name: "Sign and upload photo" }).click();
+  await expect(page.getByRole("alert")).toContainText("Photo upload not confirmed");
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0].action).toBe("unlisted");
+  expect(uploads[0].fragment).toBe(new URL(value).hash);
+  expect(uploads[0].file.mime).toBe("image/webp");
+  expect(uploads[0].file.data).not.toBe(source);
+  expect(Buffer.from(uploads[0].file.data, "base64").length).toBeLessThanOrEqual(200 * 1024);
+  await expect(link).toHaveValue(value);
+  expect(await signatureRequests(page)).toBe(2);
 });

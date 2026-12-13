@@ -3,10 +3,10 @@ import { SettingsConfigurationError } from "./preprod";
 import { WalletChanged } from "./wallet";
 
 export const statuses: Record<ReservationStatus, { label: string; description: string; tone: string }> = {
-  reserved: { label: "Reservation confirmed", description: "The funds are locked. The buyer can release payment after inspecting the item.", tone: "amber" },
+  reserved: { label: "Reservation confirmed", description: "The funds are locked. The buyer can release payment after inspecting the item.", tone: "reserved" },
   refundable: { label: "Reservation expired", description: "The buyer can claim a full refund. A separate network fee applies.", tone: "amber" },
   released: { label: "Payment confirmed", description: "The blockchain confirms payment to the seller and the platform. The seller can now hand over the item.", tone: "green" },
-  refunded: { label: "Refund confirmed", description: "The blockchain confirms that the buyer received the full reserved amount.", tone: "green" },
+  refunded: { label: "Refund confirmed", description: "The blockchain confirms that the buyer received the full reserved amount.", tone: "refunded" },
   spent_unknown: { label: "Output spent", description: "Payment or refund still needs verification. Refresh or open the final receipt with its closing transaction hash.", tone: "amber" },
   unknown: { label: "Status unknown", description: "The provider may still be indexing the reservation or may be offline. Check the reference and refresh.", tone: "amber" },
 };
