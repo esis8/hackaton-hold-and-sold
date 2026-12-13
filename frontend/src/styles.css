@@ -395,7 +395,17 @@ dialog::backdrop { background: #0b244080; }
 .zoom { position: absolute; right: 12px; bottom: 12px; background: white; color: var(--ink); box-shadow: 0 2px 6px #0b244033; width: 40px; min-height: 40px; }
 .zoom:enabled:hover { background: var(--wash); }
 .lightbox { padding: 0; width: fit-content; max-width: 95vw; border: 0; }
-.lightbox img { max-width: 95vw; max-height: 88dvh; width: auto; height: auto; }
+.lightbox img {
+  /* Leave room for the close button even when only a tiny thumbnail is available. */
+  display: block;
+  min-width: 96px;
+  min-height: 96px;
+  max-width: 95vw;
+  max-height: 88dvh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
 .lightbox .quiet { position: absolute; right: 10px; top: 10px; }
 .photo-action { display: grid; gap: 10px; padding: 12px; border-radius: 10px; background: var(--wash); color: var(--navy); font-size: 13px; }
 .photo-empty { color: var(--navy); display: grid; place-content: center; justify-items: center; gap: 14px; }
@@ -757,11 +767,12 @@ dialog::backdrop { background: #0b244080; }
   inset-inline: 0;
   margin-inline: auto;
   bottom: calc(24px + env(safe-area-inset-bottom));
-  width: min(380px, calc(100% - 28px));
+  width: max-content;
+  max-width: min(520px, calc(100% - 28px));
 }
-.form-notice > div { flex: 1; }
-.form-notice .text-link { display: block; margin-top: 4px; }
-.form-notice > .quiet { background: transparent; }
+.form-notice > div { min-width: 0; }
+.form-notice .text-link { margin-inline-start: 6px; }
+.form-notice > .quiet { flex: none; background: transparent; }
 .form-notice > .quiet:hover { background: #fff0f0; }
 .field-hint > svg, .form-notice > svg { width: 20px; height: 20px; flex: none; }
 .form-notice:not(.danger) > svg { color: var(--blue); }
@@ -795,5 +806,9 @@ form :is(input:not([type=checkbox]), select, .choose-image)[aria-invalid=true]:f
   @keyframes feedback-in { from { opacity: 0; transform: translateY(-3px); } }
 }
 @media (max-width: 699px) {
-  .form-notice { bottom: calc(88px + env(safe-area-inset-bottom)); }
+  .form-notice {
+    bottom: calc(88px + env(safe-area-inset-bottom));
+    padding: 8px 12px;
+    min-height: 46px;
+  }
 }

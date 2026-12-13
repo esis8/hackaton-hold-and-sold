@@ -111,26 +111,35 @@ export function FormNotice({ message, pending, dismiss, children }: {
   const notice = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const panel = notice.current!;
-    const action = panel.closest("form")?.querySelector("button[type=submit], .photo-action button");
-    if (!action) return;
-    function avoidAction() {
-      const button = action!.getBoundingClientRect();
+    const scope = panel.closest(".columns") ?? panel.closest("form");
+    if (!scope) return;
+    const controls = Array.from(scope.querySelectorAll("button[type=submit], .photo-action button, .summary .zoom"));
+    function place() {
       const box = panel.getBoundingClientRect();
       const bottom = window.innerHeight - parseFloat(getComputedStyle(panel).bottom);
-      const overlaps = button.right > box.left && button.left < box.right &&
-        button.bottom > bottom - box.height && button.top < bottom;
-      panel.style.marginBottom = (overlaps ? bottom - button.top + 12 : 0) + "px";
+      // Start at the CSS inset each time. Clearing one control can bring the notice over another.
+      let edge = bottom;
+      const buttons = controls.map(control => control.getBoundingClientRect()).sort((a, b) => b.top - a.top);
+      const gap = 4; // Keep the entrance animation and focus outlines clear of the controls.
+      for (const button of buttons) {
+        if (button.right > box.left - gap && button.left < box.right + gap &&
+            button.bottom > edge - box.height - gap && button.top < edge + gap) {
+          edge = button.top - 12;
+        }
+      }
+      panel.style.marginBottom = (bottom - edge) + "px";
     }
-    avoidAction();
-    const observer = new ResizeObserver(avoidAction);
+    place();
+    const observer = new ResizeObserver(place);
     observer.observe(panel);
-    observer.observe(action);
-    window.addEventListener("scroll", avoidAction, true);
-    window.addEventListener("resize", avoidAction);
+    observer.observe(scope);
+    controls.forEach(control => observer.observe(control));
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
     return () => {
       observer.disconnect();
-      window.removeEventListener("scroll", avoidAction, true);
-      window.removeEventListener("resize", avoidAction);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
       panel.style.marginBottom = "";
     };
   }, [message]);

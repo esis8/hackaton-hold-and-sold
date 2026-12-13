@@ -1631,7 +1631,7 @@ test("reconciles a lost renewal response with the exact signed catalog entry", a
 });
 
 async function formPositions(page: Page) {
-  return page.locator("form .visibility, form .payout, form button[type=submit]").evaluateAll(nodes =>
+  return page.locator("form .visibility, form .payout, form button[type=submit], .summary .photo, .summary .zoom").evaluateAll(nodes =>
     nodes.map(node => [node.getBoundingClientRect().top + scrollY, node.getBoundingClientRect().height]));
 }
 
@@ -1686,25 +1686,36 @@ test("required controls show one accessible floating hint without moving the for
 });
 
 async function expectBottomNotice(page: Page) {
-  const { offset, gap, actionGap } = await page.locator(".form-notice").evaluate(async element => {
+  const { offset, gap, clearance, width, limit, lines, overflow } = await page.locator(".form-notice").evaluate(async element => {
     await Promise.all(element.getAnimations().map(animation => animation.finished));
     const box = element.getBoundingClientRect();
     const viewport = document.querySelector(".top")!.getBoundingClientRect();
     const bar = document.querySelector(".bottom-nav")!.getBoundingClientRect();
-    const button = document.querySelector("form button[type=submit]")!.getBoundingClientRect();
+    const message = element.querySelector("div")!;
+    const clearance = ["form button[type=submit]", ".summary .zoom"].map(selector => {
+      const button = document.querySelector(selector)!.getBoundingClientRect();
+      return Math.max(button.top - box.bottom, box.top - button.bottom, button.left - box.right, box.left - button.right);
+    });
     return {
-      actionGap: Math.max(button.top - box.bottom, box.top - button.bottom),
+      clearance,
+      width: box.width,
+      limit: Math.min(520, viewport.width - 28),
+      lines: Math.round(message.getBoundingClientRect().height / parseFloat(getComputedStyle(message).lineHeight)),
+      overflow: element.scrollWidth - element.clientWidth,
       offset: Math.abs(box.left + box.width / 2 - (viewport.left + viewport.width / 2)),
       gap: (bar.height ? bar.top : window.innerHeight) - box.bottom,
     };
   });
   expect(offset).toBeLessThan(1);
   expect(gap).toBeGreaterThanOrEqual(8);
-  expect(actionGap).toBeGreaterThanOrEqual(0);
-  expect(gap <= 32 || Math.abs(actionGap - 12) < 1).toBeTruthy();
+  expect(Math.min(...clearance)).toBeGreaterThanOrEqual(4);
+  expect(gap <= 32 || clearance.some(distance => Math.abs(distance - 12) < 1)).toBeTruthy();
+  expect(overflow).toBe(0);
+  expect(width).toBeLessThanOrEqual(limit);
+  if (limit >= 480) expect(lines).toBe(1);
 }
 
-test("wallet progress and rejection stay bottom center without shifting the form or covering the navigation", async ({ page }) => {
+test("wallet progress and rejection stay bottom center without shifting the form or covering the photo control or navigation", async ({ page }) => {
   await indexer(page);
   await injectWallet(page);
   await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
@@ -1721,8 +1732,13 @@ test("wallet progress and rejection stay bottom center without shifting the form
   const submit = page.getByRole("button", { name: "Sign and create link" });
   const notice = page.locator(".form-notice");
   await page.evaluate(() => document.fonts.ready);
-  for (const width of [1440, 768, 390, 320]) {
-    await page.setViewportSize({ width, height: width === 1440 ? 950 : 820 });
+  const zoom = page.getByRole("button", { name: "Enlarge photo" });
+  for (const [width, height] of [[1440, 950], [768, 1024], [520, 880], [390, 844], [320, 780]]) {
+    await page.setViewportSize({ width, height });
+    if (width === 320) {
+      // Put the zoom control where the notice would normally appear.
+      await zoom.evaluate(button => window.scrollBy(0, button.getBoundingClientRect().bottom - (innerHeight - 110)));
+    }
     const before = await formPositions(page);
     await submit.click();
     await expect(notice).toContainText("Signature requested");
@@ -1739,11 +1755,17 @@ test("wallet progress and rejection stay bottom center without shifting the form
     await expectBottomNotice(page);
     await expect(submit).toBeEnabled();
     expect(await formPositions(page)).toEqual(before);
+    if (width === 320) {
+      await zoom.click({ timeout: 2500 });
+      await expect(page.getByRole("dialog", { name: "Item photo preview" })).toBeVisible();
+      await page.getByRole("button", { name: "Close photo" }).click({ timeout: 2500 });
+      await expect(notice).toBeVisible();
+    }
     await notice.getByRole("button", { name: "Dismiss message" }).click();
     await expect(notice).toHaveCount(0);
     expect(await formPositions(page)).toEqual(before);
   }
-  expect(await signatureRequests(page)).toBe(4);
+  expect(await signatureRequests(page)).toBe(5);
   await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
 });
 
