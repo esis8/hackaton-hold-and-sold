@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ExternalLink, LogOut, X } from "lucide-react";
+import { ExternalLink, LoaderCircle, LogOut, X } from "lucide-react";
 import { CopyButton } from "./Icons";
 import { checkWalletFunds } from "./preprod";
 import { tada } from "./links";
@@ -35,7 +35,7 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
   const [output, setOutput] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [waiting, setWaiting] = useState("");
+  const [waiting, setWaiting] = useState<string>();
   const attempt = useRef<AbortController | null>(null);
   const cancel = () => { attempt.current?.abort(); close(); };
   useLayoutEffect(() => () => attempt.current?.abort(), []);
@@ -74,22 +74,27 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
     </>}
     {!actions.length && <p className="muted">Open Hold &amp; Sold in a browser with a CIP-30 wallet extension and select Preprod in the wallet.</p>}
     {error && <Alert danger>{error}</Alert>}
-    {waiting && <Alert>Waiting for {waiting}. Open your extension and review the connection request.{" "}
-      <button type="button" className="quiet" onClick={cancel}>Stop waiting</button>
-    </Alert>}
     <div className="wallet-list">{wallet && <small>Switch wallet</small>}{actions.map(([key, extension]) =>
+      waiting === key ? <div className="wallet-wait" key={key}>
+        <LoaderCircle aria-hidden="true" />
+        <div role="status">
+          <strong title={extension.name}>Waiting for {extension.name}</strong>
+          <small>Check your extension</small>
+        </div>
+        <button type="button" className="secondary" onClick={cancel}>Stop waiting</button>
+      </div> :
       <button key={key} type="button" className="secondary" aria-label={extension.name}
         aria-pressed={wallet?.id===key} disabled={busy} onClick={async () => {
         const request = new AbortController();
         attempt.current = request;
         setBusy(true);
-        setWaiting(extension.name);
+        setWaiting(key);
         setError("");
         const timeout = window.setTimeout(() => {
           if (request.signal.aborted) return;
           request.abort();
           setError("No authorization received. Close any pending request in your extension, unlock it and try again.");
-          setWaiting("");
+          setWaiting(undefined);
           setBusy(false);
         }, 60_000);
         try {
@@ -99,7 +104,7 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
           if (!request.signal.aborted) setError(humanError(failure, "Could not connect. Check your extension and try again."));
         } finally {
           window.clearTimeout(timeout);
-          if (!request.signal.aborted) { setWaiting(""); setBusy(false); }
+          if (!request.signal.aborted) { setWaiting(undefined); setBusy(false); }
         }
       }}>
         <span className="wallet-icon">{extension.name[0].toUpperCase()}</span>

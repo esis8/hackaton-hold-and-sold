@@ -104,7 +104,7 @@ input[type=checkbox] { accent-color: var(--blue); }
 .network { font-size: 12px; font-weight: 600; color: #6040c9; background: #f0ebff; border-radius: 100px; padding: 6px 11px; gap: 5px; }
 .network svg { width: 13px; height: 13px; }
 .network.demo { background: #fff1d5; color: #8e5300; }
-.wallet-button { border-radius: 10px; min-height: 40px; padding: 8px 14px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+.wallet-button { transition: none; border-radius: 10px; min-height: 40px; padding: 8px 14px; font-size: 13px; font-weight: 650; white-space: nowrap; }
 .connected .wallet-button {
   flex-direction: column; width: 80px; gap: 4px; padding: 4px 0; border: none;
   color: #06593e; font-size: 12px; line-height: 1.2; background: transparent;
@@ -331,10 +331,21 @@ dialog::backdrop { background: #0b244080; }
 .wallet-facts strong { color: var(--ink); }
 .wallet-facts .network { padding: 4px 8px; }
 .wallet-list { display: grid; gap: 6px; }
-.wallet-list button { min-height: 48px; padding: 8px 12px; gap: 10px; justify-content: start; }
+.wallet-list > button { min-height: 48px; padding: 8px 12px; gap: 10px; justify-content: start; }
 .wallet-list button[aria-pressed=true] { background: var(--wash); border-color: var(--blue); }
-.wallet-list small { margin-left: auto; font-weight: 400; }
-.wallet-list > small { margin-left: 0; }
+.wallet-list button small { margin-left: auto; font-weight: 400; }
+.wallet-wait {
+  display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 6px 4px 12px;
+  background: var(--wash); border: 1px solid var(--line); border-radius: 12px;
+}
+.wallet-wait svg { width: 20px; height: 20px; color: var(--blue); }
+.wallet-wait [role=status] { min-width: 0; }
+.wallet-wait strong { display: block; font-size: 13px; line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wallet-wait button { flex: none; margin-left: auto; padding: 6px 10px; min-height: 38px; font-size: 13px; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .wallet-wait svg { animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+}
 .wallet-list .wallet-icon { width: 28px; height: 28px; border-radius: 8px; font-size: 12px; }
 .wallet-list button[aria-pressed=false] .wallet-icon { background: #246e5d; }
 .disconnect { color: var(--red); background: #ffebeb; border-color: #ffc1c1; font-weight: 550; }
@@ -370,6 +381,18 @@ dialog::backdrop { background: #0b244080; }
 .wallet-history, .wallet-history ul, .quote { display: grid; gap: 16px; }
 .wallet-history h3 { font-size: 16px; margin-bottom: 10px; }
 .wallet-history h3 span { color: var(--muted); }
+.wallet-history h3 .skeleton { display: inline-block; vertical-align: middle; }
+.waiting-item { overflow: hidden; }
+.waiting-item .item-placeholder { padding: 0; }
+.waiting-item .item-summary { flex: 1; min-width: 0; gap: 6px; }
+.waiting-item .waiting-action { width: 116px; }
+.waiting-receipt .panel { grid-auto-rows: auto; }
+.waiting-receipt .panel > div { overflow: hidden; }
+.waiting-description { display: grid; gap: 8px; height: 76px; align-content: start; }
+.waiting-receipt .facts { height: 204px; display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); }
+.waiting-receipt .facts div { align-items: center; }
+.waiting-field { display: grid; grid-template-rows: 15px minmax(0, 1fr); gap: 10px; height: 84px; }
+.waiting-field:last-child { height: 74px; }
 .reservation-item { display: flex; gap: 16px; align-items: center; padding-top: 16px; border-top: 1px solid var(--line); }
 .reservation-item > img, .item-placeholder { width: 70px; height: 70px; object-fit: cover; flex: none; border-radius: 10px; background: var(--wash); }
 .item-placeholder { padding: 12px; }
@@ -474,7 +497,9 @@ dialog::backdrop { background: #0b244080; }
   .reservation-item { display: grid; grid-template-columns: 52px minmax(0,1fr); gap: 10px; }
   .reservation-item > img, .item-placeholder { width: 52px; height: 52px; }
   .item-amount { grid-column: 1/-1; display: flex; align-items: center; justify-content: space-between; }
-  .reservation-item button { grid-column: 1/-1; }
+  .reservation-item button, .waiting-item .waiting-action { grid-column: 1/-1; width: 100%; }
+  .waiting-receipt .facts { height: 224px; }
+  .waiting-field:not(:last-child) { height: 104px; }
   .pending { display: grid; }
   .public-state { margin-block: 12px; padding-block: 26px; }
   .buttons > :is(button, .button) { flex: 1 1 auto; }
@@ -489,6 +514,8 @@ dialog::backdrop { background: #0b244080; }
 }
 @media (max-width: 374px) {
   :root { --gutter: 10px; }
+  .wallet-wait svg { display: none; }
+  .wallet-wait strong { font-size: 12px; }
   .brand { gap: 5px; font-size: 13px; }
   .brand img { width: 26px; height: 26px; }
   .top-actions { gap: 5px; }

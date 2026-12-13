@@ -10,6 +10,7 @@ import {
   type FeeTerms, type OfferStatus, type OfferImage, type OfferTerms, type Receipt, type ReservationQuery, type SignedOffer,
 } from "hold-and-sold-off-chain";
 import { rememberListing } from "./listingPreview";
+import { readReservationLayout, useReservationLayout } from "./reservationLayout";
 import { WalletReservations } from "./WalletReservations";
 import { Alert, Facts, PaymentAddresses, Row, Share, Skeleton, Switch, SwitchHint, type WalletContext } from "./ui";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
@@ -420,17 +421,53 @@ function ReceiptLookup({ initial, onSubmit }: { initial: string; onSubmit: (inpu
   </form>;
 }
 
+function ReceiptLoading() {
+  const [status, receipt] = readReservationLayout("receipt");
+  const fields = receipt?.slice(0, -1) ?? [undefined, undefined, undefined];
+  return <div className="receipt-layout waiting-receipt" aria-busy="true" aria-hidden="true">
+    <section className="panel form">
+      <h2>Transaction status</h2>
+      <div className="waiting-description" style={{ height: status?.[0] }}>
+        <Skeleton width="9em" height="24px" /><Skeleton width="88%" />
+        {(status?.[0] ?? 76) > 60 && <Skeleton width="52%" />}
+      </div>
+      <div className="facts" style={{ height: status?.[1] }}>
+        {[52, 38, 45, 36, 43].map(width => <div key={width}>
+          <Skeleton width={width + "%"} /><Skeleton width="22%" />
+        </div>)}
+      </div>
+      <div className="buttons" style={{ height: status?.[2] }}><Skeleton width="9em" height="44px" /></div>
+      {status?.[3] && <Skeleton width="80%" height={status[3] + "px"} />}
+    </section>
+    <section className="panel form">
+      <h2>Receipt</h2>
+      {fields.map((height, index) => <div key={index} className="waiting-field" style={{ height }}>
+        <Skeleton width="42%" /><Skeleton height="100%" />
+      </div>)}
+      <div className="waiting-field" style={{ height: receipt?.at(-1) }}>
+        <Skeleton width="35%" />
+        <div className="inline-control"><Skeleton height="100%" /><Skeleton width="7em" height="100%" /></div>
+      </div>
+    </section>
+  </div>;
+}
+
 export function ReceiptView({ wallet, walletError, disabled, close, restoring }: {
   restoring: boolean;
   wallet?: ConnectedWallet; disabled: boolean;
   walletError: WalletContext["walletError"];
   close(action: "release" | "refund", reservation: ReservationQuery): void;
 }) {
-  const [receipt, setReceipt] = useState<Receipt>();
+  const [initial] = useState(() => {
+    if (!location.hash) return {};
+    try { return { receipt: readReceipt(location.hash, network) }; }
+    catch (failure) { return { error: humanError(failure, "Paste a valid receipt.") }; }
+  });
+  const [receipt, setReceipt] = useState<Receipt | undefined>(initial.receipt);
   const [res, setRes] = useState<ReservationQuery>();
   const [fee, setFee] = useState<bigint>();
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(initial.error ?? "");
+  const [loading, setLoading] = useState(Boolean(initial.receipt));
   const request = useRef(0);
 
   const refresh = useCallback(async (target: Receipt) => {
@@ -456,13 +493,8 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
   }, []);
 
   useEffect(() => {
-    if (!location.hash) return;
-    try {
-      const target = readReceipt(location.hash, network);
-      setReceipt(target);
-      void refresh(target);
-    } catch (failure) { setError(humanError(failure, "Paste a valid receipt.")); }
-  }, [refresh]);
+    if (initial.receipt) void refresh(initial.receipt);
+  }, [initial, refresh]);
 
   function lookup(input: string) {
     try {
@@ -488,7 +520,9 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
   const closed = res?.state === "refunded" || res?.state === "released";
   const refund = res?.state === "refundable" || res?.state === "refunded";
 
-  const showHistory = !simulated && (wallet || restoring) && !receipt && (!location.hash || error);
+  const showHistory = !simulated && (wallet || restoring) && !receipt;
+  const waiting = receipt && !error && (restoring || (loading && !res));
+  const panel = useReservationLayout<HTMLDivElement>("receipt", Boolean(wallet && participant && res && !loading));
   return <>
     <Heading title={showHistory ? "Purchases & sales" : "Verify a reservation"} subtitle={wallet || restoring ? "Review your activity on Preprod or verify a shared receipt." : "Check a shared receipt or connect your wallet to see your purchases and sales."} />
     {showHistory && <WalletReservations key={wallet?.addressHex} wallet={wallet}
@@ -496,12 +530,13 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
     {!simulated && (wallet || restoring) && receipt && <p className="receipt-back"><a className="text-link" href="/reservation">All purchases and sales</a></p>}
     <ReceiptLookup key={receipt?.ref ?? "manual"} initial="" onSubmit={lookup} />
     {error && <Alert danger>{error}</Alert>}
-    {loading && <span role="status" className="sr">Checking reservation…</span>}
-    {loading && !res && !simulated && <section className="panel form public-state" aria-busy="true">
+    {(loading || waiting) && <span role="status" className="sr">Checking reservation…</span>}
+    {waiting && (wallet || restoring || simulated) && <ReceiptLoading />}
+    {waiting && !wallet && !restoring && !simulated && <section className="panel form public-state" aria-busy="true">
       <div className="state-symbol"><Skeleton height="100%" /></div>
       <Skeleton width="60%" height="1.7em" /><Skeleton /><Skeleton height="44px" />
     </section>}
-    {receipt && res && !participant && <section className="panel form public-state">
+    {receipt && res && !waiting && !participant && <section className="panel form public-state">
       <div className="state-symbol">{live ? <LockKeyhole/> : closed ? <CheckCircle2/> : <CircleHelp/>}</div>
       <h2>{live ? "Reserved" : res.state === "released" ? "Sold" :
         res.state === "refunded" ? "Reservation closed without a sale" : "Status unknown"}</h2>
@@ -510,7 +545,7 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
     </section>}
     {receipt && error && !participant && <button type="button" className="secondary" disabled={loading}
       onClick={() => void refresh(receipt)}>Refresh status</button>}
-    {receipt && participant && <div className="receipt-layout">
+    {receipt && participant && !waiting && <div ref={panel} className="receipt-layout">
       <section className="panel form">
         <h2>Transaction status</h2>
         {status && <div><span className={"tag " + status.tone}>{status.label}</span><p>{status.description}</p></div>}
@@ -527,7 +562,7 @@ export function ReceiptView({ wallet, walletError, disabled, close, restoring }:
           </>}
           <Row label={refund ? "Expired" : "Reservation deadline"}>{dateTime(res.datum.deadlineMs)}</Row>
           <Row label={closed ? "Closing network fee" : "Reservation network fee"}>
-            {simulated ? tada(240000n) : fee !== undefined ? tada(fee) : "Not yet available"}
+            {simulated ? tada(240000n) : fee !== undefined ? tada(fee) : loading ? <Skeleton width="6em" /> : "Not yet available"}
           </Row>
         </Facts>}
         <div className="buttons">

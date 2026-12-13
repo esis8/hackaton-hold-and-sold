@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
+import { clearReservationLayouts } from "./reservationLayout";
 import { checkWalletFunds } from "./preprod";
 import { connect, extensions, WalletChanged, type ConnectedWallet } from "./wallet";
 
@@ -25,6 +26,7 @@ export function savedWallet(): Session | undefined {
 }
 
 export function rememberWallet(wallet?: ConnectedWallet, selected = false) {
+  if (!wallet || savedWallet()?.account !== accountId(wallet)) clearReservationLayouts();
   try {
     if (!wallet) return sessionStorage.removeItem(sessionKey);
     const session: Session = {

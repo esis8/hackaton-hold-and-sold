@@ -165,6 +165,49 @@ for (const scenario of ["revoked", "error", "mainnet", "preview", "changed"]) {
   });
 }
 
+test("connecting keeps the wallet row stable and never paints a blue background behind the avatar", async ({ page }) => {
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await wallet(page);
+  await page.goto(origin + "/?case=pending");
+  await disconnected(page).click();
+  await page.evaluate(() => document.fonts.ready);
+
+  const dialog = page.getByRole("dialog");
+  const choice = dialog.getByRole("button", { name: "Session wallet" });
+  const size = async (width: number) => {
+    await page.setViewportSize({ width, height: 800 });
+    return dialog.boundingBox();
+  };
+  const widths = [1280, 390, 320];
+  const before = [];
+  for (const width of widths) before.push(await size(width));
+  await choice.click();
+  const stop = dialog.getByRole("button", { name: "Stop waiting" });
+  await expect(stop).toBeVisible();
+  for (const [i, width] of widths.entries()) {
+    expect(await size(width)).toEqual(before[i]);
+    expect(await stop.evaluate(button => {
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      return text.getClientRects().length === 1 && button.scrollWidth <= button.clientWidth;
+    })).toBe(true);
+  }
+
+  const firstFrame = await page.evaluate(() => new Promise<string>(resolve => {
+    const observer = new MutationObserver(() => {
+      const button = document.querySelector("header .connected button");
+      if (!button) return;
+      observer.disconnect();
+      resolve(getComputedStyle(button).backgroundColor);
+    });
+    observer.observe(document.querySelector("header")!, { attributes: true, childList: true, subtree: true });
+    (window as unknown as { approve(): void }).approve();
+  }));
+  expect(firstFrame).toBe("rgba(0, 0, 0, 0)");
+  await expect(connected(page)).toBeVisible();
+  expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
+});
+
 test("closing the wallet prompt ignores a late authorization", async ({ page }) => {
   await authorize(page, "?case=pending");
   await expect(page.getByText(/Waiting for Session wallet/)).toBeVisible();

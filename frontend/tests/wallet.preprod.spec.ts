@@ -483,6 +483,39 @@ test("the local proxy rejects external origins, submissions and arbitrary paths"
 });
 
 
+async function checkReservationReload(page: Page, receipt: boolean) {
+  const selectors = receipt ? ".receipt-layout > section, footer" : ".wallet-history, .lookup:not(.wallet-history), footer";
+  const positions = async () => {
+    await page.evaluate(() => document.fonts.ready);
+    return page.locator(selectors).evaluateAll(nodes => nodes.map(node => {
+      const box = node.getBoundingClientRect();
+      return [box.left, box.top + scrollY, box.width, box.height].map(Math.round);
+    }));
+  };
+  const ready = page.getByRole("button", { name: receipt ? "Refresh status" : "Refresh history" });
+  await expect(ready).toBeEnabled();
+  const before = await positions();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const delay = async (route: Route) => { await gate; await route.fallback(); };
+  const pattern = "**/api/cardano/preprod/**";
+  await page.route(pattern, delay);
+  try {
+    await page.reload();
+    await expect(page.locator(receipt ? ".waiting-receipt" : ".waiting-item")).toHaveCount(1);
+    await expect(page.locator(".wallet-address")).toBeVisible();
+    await expect(page.getByLabel("Verified receipt link")).toHaveCount(0);
+    await expect(page.getByText("Film camera", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "View receipt" })).toHaveCount(0);
+    expect(await positions()).toEqual(before);
+  } finally {
+    release();
+    await page.unroute(pattern, delay);
+  }
+  await expect(ready).toBeEnabled();
+  expect(await positions()).toEqual(before);
+}
+
 test("builds and signs a reservation and reconciles an uncertain submission after reload without resubmitting", async ({ page, browser }) => {
   test.setTimeout(150_000);
   await indexer(page);
@@ -581,7 +614,10 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await expect(sales.getByText("Film camera", { exact: true })).toBeVisible();
     await expect(sales.getByText("Reservation confirmed")).toBeVisible();
     await expect(page.getByText("No purchases for this wallet.")).toBeVisible();
+    await checkReservationReload(page, false);
     await sales.getByRole("button", { name: "View receipt" }).click();
+    await expect(page.getByLabel("Verified receipt link")).toHaveValue(receipt);
+    await checkReservationReload(page, true);
     await expect(page.getByLabel("Verified receipt link")).toHaveValue(receipt);
     await buyer.goto(new URL("/reservation", link).href);
     const purchases = buyer.getByRole("region", { name: "Purchases", exact: true });
@@ -591,6 +627,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await changeAccount(buyer);
     await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await expect(buyer.getByRole("heading", { name: "Reserved" })).toBeVisible();
+    expect(await buyer.evaluate(() => Object.keys(sessionStorage).filter(key => key.endsWith("-layout")))).toEqual([]);
     await connect(buyer);
     await expect(buyer.getByText(/Only the buyer and seller/)).toBeVisible();
     await expect(buyer.getByLabel("Verified receipt link")).toHaveCount(0);

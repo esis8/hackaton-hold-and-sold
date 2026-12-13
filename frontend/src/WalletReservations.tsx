@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { WalletReservation } from "hold-and-sold-off-chain";
 import { dateTime, receiptFragment, tada } from "./links";
+import { readReservationLayout, useReservationLayout } from "./reservationLayout";
 import { listingPreview } from "./listingPreview";
 import { walletReservations } from "./preprod";
 import { humanError, statuses } from "./status";
@@ -13,6 +14,21 @@ type Props = {
   open(fragment: string): void;
   walletError: WalletContext["walletError"];
 };
+
+function LoadingRows({ heights = [undefined] }: { heights?: (number | undefined)[] }) {
+  if (!heights.length) return <Skeleton width="15em" height="1.45em" />;
+  return <ul aria-hidden="true">{heights.map((height, index) =>
+    <li className="reservation-item waiting-item" key={index} style={{ height }}>
+      <span className="item-placeholder"><Skeleton height="100%" /></span>
+      <div className="item-summary">
+        <Skeleton width="14em" height="1.15em" />
+        <Skeleton width="10em" /><Skeleton width="12em" />
+      </div>
+      <div className="item-amount"><Skeleton width="5em" /><Skeleton width="8em" height="24px" /></div>
+      <span className="waiting-action"><Skeleton height="44px" /></span>
+    </li>
+  )}</ul>;
+}
 
 function ReservationRow({ row, purchase, disabled, open, wallet }: Pick<Props, "disabled" | "open" | "wallet"> & {
   row: WalletReservation; purchase: boolean;
@@ -59,7 +75,9 @@ export function WalletReservations({ wallet, disabled, open, walletError }: Omit
   }, [wallet, attempt, walletError]);
 
   const loading = !list && !error;
-  return <section className="panel lookup wallet-history" aria-label="Your reservations">
+  const panel = useReservationLayout<HTMLElement>("history", Boolean(wallet && list));
+  const groups = loading ? readReservationLayout("history") : [];
+  return <section ref={panel} className="panel lookup wallet-history" aria-label="Your reservations">
     <div className="heading-row">
       <h2>Your reservations</h2>
       <button type="button" className="secondary" disabled={loading || disabled}
@@ -67,13 +85,13 @@ export function WalletReservations({ wallet, disabled, open, walletError }: Omit
     </div>
     {loading && <span role="status" className="sr">Checking purchases and sales on Preprod…</span>}
     {error && <Alert danger>{error}</Alert>}
-    {!error && (["buyer", "seller"] as const).map(role => {
+    {!error && (["buyer", "seller"] as const).map((role, index) => {
       const purchase = role === "buyer";
       const label = purchase ? "Purchases" : "Sales";
       const items = list?.filter(row => row.role === role || row.role === "both");
       return <section key={role} aria-label={label} aria-busy={loading}>
-        <h3>{label} <span>{items?.length.toLocaleString("en-US")}</span></h3>
-        {!items || !wallet ? <Skeleton width="60%" height="1.45em" /> : items.length ? <ul>{items.map(row =>
+        <h3>{label} <span>{items ? items.length.toLocaleString("en-US") : <Skeleton width="1ch" />}</span></h3>
+        {!items || !wallet ? <LoadingRows heights={groups[index]} /> : items.length ? <ul>{items.map(row =>
           <ReservationRow wallet={wallet} key={row.ref} row={row} purchase={purchase} disabled={disabled} open={open} />)}
         </ul> : <p className="muted">No {label.toLowerCase()} for this wallet.</p>}
       </section>;
