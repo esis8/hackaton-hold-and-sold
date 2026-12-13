@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { createPreprodProxyProvider, HoldAndSold } from "hold-and-sold-off-chain";
 import { holdAndSoldFixtureV1 } from "hold-and-sold-off-chain/fixture";
@@ -178,13 +178,17 @@ test("connects and detects account changes before Settings is configured", async
   expect(requests).toHaveLength(0);
   await page.getByRole("banner").getByRole("button", { name: /^Connected wallet test/ }).click();
   await page.getByRole("button", { name: "Check Preprod funds" }).click();
-  await expect(page.getByRole("status")).toContainText("Verified unspent output");
-  await expect(page.getByRole("status")).toContainText("50 tADA");
+  const result = page.getByRole("dialog").getByRole("status");
+  await expect(result).toContainText("Verified unspent output");
+  await expect(result).toContainText("50 tADA");
   await page.getByRole("button", { name: "Close" }).click();
   await changeAccount(page);
-  await expect(page.getByText(/address changed/i)).toBeVisible();
+  const notice = page.getByRole("dialog", { name: "Wallet connection" });
+  await expect(notice.getByRole("alert")).toContainText(/address changed/i);
   await expect(page.getByText(address, { exact: true })).toHaveCount(0);
-  await connect(page);
+  await notice.getByRole("button", { name: "Reconnect wallet" }).click();
+  await expect(notice).toHaveCount(0);
+  await page.getByRole("dialog").getByRole("button", { name: "Test CIP-30 wallet" }).click();
   await expect(page.getByRole("checkbox", { name: /I selected Preprod/ })).not.toBeChecked();
   expect(await signatureRequests(page)).toBe(0);
 });
@@ -214,7 +218,7 @@ test("verifies a signature offline and shows the terms only after checking avail
   await expect(offer.getByRole("button", { name: "Prepare reservation" })).toHaveCount(0);
   await indexer(offer);
   await offer.getByRole("button", { name: "Refresh availability" }).click();
-  await expect(offer.getByRole("heading", { name: "Available" })).toBeVisible();
+  await expect(offer.locator(".offer-image .badge")).toHaveText("Available");
   await expect(offer.getByText(address, { exact: true })).toHaveCount(0);
   await expect(offer.getByText("30 tADA", { exact: true })).toHaveCount(0);
   await expect(offer.getByRole("button", { name: "Review terms" })).toHaveCount(0);
@@ -227,9 +231,77 @@ test("verifies a signature offline and shows the terms only after checking avail
   await expect(offer.getByText("28 tADA", { exact: true })).toBeVisible();
   await offer.getByRole("banner").getByRole("button", { name: /^Connected wallet test/ }).click();
   await offer.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(offer.getByRole("heading", { name: "Available" })).toBeVisible();
+  await offer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+  await expect(offer).toHaveURL(new URL("/", link).href);
+  await expect(offer.getByRole("heading", { name: "Marketplace", exact: true })).toBeVisible();
+  await expect(offer.getByText(address, { exact: true })).toHaveCount(0);
+  await offer.goto(link);
+  await expect(offer.locator(".offer-image .badge")).toHaveText("Available");
   await expect(offer.getByText(address, { exact: true })).toHaveCount(0);
   await reader.close();
+});
+
+test("shows signed offers to guests and relates only published items to a seller", async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { listings: [], profiles: [] } }));
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const input = page.getByLabel("Signed offer link");
+  const link = await input.inputValue();
+  await page.getByLabel("Title").fill("Second item");
+  await page.getByRole("button", { name: "Sign and create link" }).click();
+  const second = await input.inputValue();
+  const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await indexer(guest);
+    const profile = { sellerAddress, username: "seller.test", displayName: "Morgan", createdAtMs: Date.now(), showListings: true };
+    let published = false;
+    let photos = 0;
+    await guest.route("**/api/marketplace*", route => {
+      if (route.request().method() === "POST") {
+        photos++;
+        return route.fulfill({ status: 404 });
+      }
+      const listings = (published ? [link, second] : [second]).map(url => ({
+        sellerAddress, fragment: new URL(url).hash, status: "available", publishedAtMs: Date.now(),
+      }));
+      return route.fulfill({ json: { listings, profiles: [profile] } });
+    });
+    await guest.goto(link);
+    await expect(guest.locator(".offer-image .badge")).toHaveText("Available");
+    await expect(guest.getByRole("heading", { name: "Film camera" })).toBeVisible();
+    await expect(guest.locator(".offer-price")).toHaveText("30.00 tADA");
+    await expect(guest.getByRole("button", { name: "Connect wallet to review" })).toBeVisible();
+    await expect(guest.getByRole("button", { name: "Prepare reservation" })).toHaveCount(0);
+    await expect(guest.locator(".offer-info .skeleton")).toHaveCount(0);
+    await expect(guest.locator(".offer-seller, .offer-more")).toHaveCount(0);
+    await expect(guest.getByText(sellerAddress, { exact: true })).toHaveCount(0);
+    published = true;
+    await guest.reload();
+    await expect(guest.locator(".offer-seller")).toHaveAttribute("href", "/@seller.test");
+    await expect(guest.locator(".offer-more .listing-link")).toHaveAttribute("href", "/offer" + new URL(second).hash);
+    await expect(guest.getByRole("button", { name: "Share offer" })).toBeVisible();
+    expect(photos).toBe(0);
+    await guest.getByRole("button", { name: "Enlarge photo" }).click();
+    await expect.poll(() => photos).toBe(1);
+    await guest.keyboard.press("Escape");
+    for (const width of [1440, 768, 390, 320]) {
+      await guest.setViewportSize({ width, height: 844 });
+      expect(await guest.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(guest.locator(".offer-actions")).toHaveCSS("position", width < 700 ? "fixed" : "static");
+    }
+    await guest.getByRole("button", { name: "Refresh availability" }).click();
+    await expect(guest.locator(".offer-checked")).toHaveAttribute("aria-busy", "false");
+    await expect(guest.locator(".offer-image .badge")).toHaveText("Available");
+    expect(photos).toBe(1);
+    await guest.getByRole("button", { name: "Connect wallet to review" }).click();
+    await expect(guest.getByRole("dialog", { name: "Connect your wallet" })).toBeVisible();
+  } finally {
+    await guest.close();
+  }
 });
 
 test("carries the active 5 tADA fee from the listing preview into the signed offer", async ({ page, browser }) => {
@@ -318,7 +390,9 @@ test("detects an account change before signing", async ({ page }) => {
   await expect(page.getByText("Payment address", { exact: true })).toBeVisible();
   await page.evaluate(() => { (window as unknown as { changeAccount: boolean }).changeAccount = true; });
   await completeDraft(page);
-  await expect(page.getByRole("alert").first()).toContainText(/changed/i);
+  await expect(page.getByRole("dialog", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/address changed/i)).toHaveCount(0);
   await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
 });
 
@@ -332,7 +406,9 @@ test("checks the account again after the last provider call and before signData"
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
-  await expect(page.getByRole("alert").first()).toContainText(/changed/i);
+  await expect(page.getByRole("dialog", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/address changed/i)).toHaveCount(0);
   expect(await signatureRequests(page)).toBe(0);
 });
 
@@ -460,7 +536,9 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await buyer.getByRole("button", { name: "Review terms" }).click();
     await buyer.getByRole("button", { name: "Prepare reservation" }).click();
     await buyer.getByRole("button", { name: "Sign to reserve" }).click();
-    await expect(buyer.getByRole("alert")).toContainText("rejected the transaction signature");
+    const rejected = buyer.getByRole("dialog", { name: "Transaction issue" });
+    await expect(rejected.getByRole("alert")).toContainText("rejected the transaction signature");
+    await rejected.getByRole("button", { name: "Close" }).click();
     expect(submissions).toHaveLength(0);
 
     await buyer.evaluate(() => { (window as unknown as { rejectTransaction: boolean }).rejectTransaction = false; });
@@ -484,6 +562,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await expect(buyer.getByText("Submission status unknown", { exact: true })).toBeVisible();
     await buyer.getByRole("banner").getByRole("button", { name: /^Connected wallet test/ }).click();
     await buyer.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await expect(buyer.getByRole("region", { name: "Pending transaction" })).toHaveCount(0);
     await expect(buyer.getByText(resolveTxHash(submissions[0]), { exact: true })).toHaveCount(0);
     await expect(buyer.getByText(/previous submission is being checked/i)).toBeVisible();
@@ -510,6 +589,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await purchases.getByRole("button", { name: "View receipt" }).click();
     await expect(buyer.getByLabel("Verified receipt link")).toHaveValue(receipt);
     await changeAccount(buyer);
+    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await expect(buyer.getByRole("heading", { name: "Reserved" })).toBeVisible();
     await connect(buyer);
     await expect(buyer.getByText(/Only the buyer and seller/)).toBeVisible();
@@ -525,6 +605,96 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
   } finally {
     await profile.close();
   }
+});
+
+test("keeps the search controls in place and accepts input while the marketplace is loading", async ({ page }) => {
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/marketplace*", async route => {
+    await response;
+    await route.fulfill({ json: { profiles: [], listings: [] } });
+  });
+  await page.goto("/");
+  const search = page.getByRole("searchbox");
+  await expect(page.locator(".loading-cards")).toBeVisible();
+  await expect(page.getByText("No listings yet")).toHaveCount(0);
+  await search.fill("camera");
+  await page.evaluate(() => document.fonts.ready);
+  const positions = () => page.locator(".market-tools, .filter-bar, .market-results").evaluateAll(nodes =>
+    nodes.map(el => el.getBoundingClientRect().top));
+  const before = await positions();
+  release();
+  await expect(page.getByText("No listings yet")).toBeVisible();
+  await expect(search).toHaveValue("camera");
+  await expect(search).toBeFocused();
+  expect(await positions()).toEqual(before);
+});
+
+test("keeps the seller controls still during profile loading and repeated visibility changes", async ({ page }) => {
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  const profile = { sellerAddress, username: "seller.test", displayName: "Morgan", createdAtMs: Date.now(), showListings: true };
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/marketplace*", async route => {
+    await response;
+    await route.fulfill({ json: { profiles: [profile], listings: [] } });
+  });
+  await page.goto("/sell");
+  await connect(page);
+  await expect(page.locator(".visibility .skeleton").first()).toBeVisible();
+  await expect(page.getByText(sellerAddress, { exact: true })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const positions = () => page.locator(".visibility, .payout, button[type=submit]").evaluateAll(nodes =>
+    nodes.map(el => el.getBoundingClientRect().top + scrollY));
+  const loading = await positions();
+  release();
+  const toggle = page.getByRole("switch");
+  await expect(toggle).toBeVisible();
+  await expect(page.locator(".wallet-avatar .avatar")).toHaveText("M");
+  expect(await positions()).toEqual(loading);
+  for (const width of [1280, 768, 382, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    const before = await positions();
+    await toggle.check();
+    await expect(page.getByRole("button", { name: "Sign and publish listing" })).toBeVisible();
+    expect(await positions()).toEqual(before);
+    await page.locator(".toggle > span").click({ clickCount: 3 });
+    await expect(toggle).not.toBeChecked();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+    expect(await positions()).toEqual(before);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await toggle.press("Space");
+  await expect(toggle).toBeChecked();
+  expect(await toggle.evaluate(el => getComputedStyle(el, "::after").transitionDuration)).toBe("0s");
+  expect(await signatureRequests(page)).toBe(0);
+});
+
+test("reuses one verified profile image for the connected wallet, editor and preview", async ({ page }) => {
+  const sellerAddress = await injectWallet(page);
+  const photoRef = createHash("sha256").update(thumbnail).digest("hex") + ".webp";
+  const profile = { sellerAddress, username: "camera.store", displayName: "Kim", createdAtMs: Date.now(), showListings: true, photoRef };
+  let catalog = 0;
+  let images = 0;
+  await page.route("**/api/marketplace*", route => {
+    if (route.request().method() === "POST") {
+      images++;
+      expect(route.request().postDataJSON()).toEqual({ sellerAddress, photoRef });
+      return route.fulfill({ body: thumbnail, contentType: "image/webp", headers: { "X-Photo-Ref": photoRef } });
+    }
+    catalog++;
+    return route.fulfill({ json: { profiles: [profile], listings: [] } });
+  });
+  await page.goto("/profile");
+  await connect(page);
+  await expect(page.locator(".avatar img")).toHaveCount(3);
+  await page.getByLabel("Display name").fill("Unsaved name");
+  expect(catalog).toBe(1);
+  expect(images).toBe(1);
+  await changeAccount(page);
+  await expect(page.locator(".wallet-avatar, .avatar img")).toHaveCount(0);
+  expect(await signatureRequests(page)).toBe(0);
 });
 
 test("opens the marketplace on mobile, uses the filters and recovers from a read failure", async ({ page }) => {
@@ -576,7 +746,9 @@ test("requires explicit publication consent and retains an unlisted link if list
   await page.getByLabel("Title").fill("Second item");
   await consent.check();
   await page.getByRole("button", { name: "Sign and publish listing" }).click();
-  await expect(page.getByRole("alert")).toContainText("Public listing not confirmed");
+  const notice = page.getByRole("dialog", { name: "Marketplace" });
+  await expect(notice.getByRole("alert")).toContainText("Public listing not confirmed");
+  await notice.getByRole("button", { name: "Close" }).click();
   await expect(field).toHaveValue(/\/offer#hs1=/);
   expect(requests).toBe(1);
   expect(await signatureRequests(page)).toBe(3);
@@ -620,7 +792,9 @@ test("optimizes an unlisted photo locally and asks separately before upload", as
   expect(uploads).toHaveLength(0);
   expect(await signatureRequests(page)).toBe(1);
   await page.getByRole("button", { name: "Sign and upload photo" }).click();
-  await expect(page.getByRole("alert")).toContainText("Photo upload not confirmed");
+  const notice = page.getByRole("dialog", { name: "Unlisted offer" });
+  await expect(notice.getByRole("alert")).toContainText("Photo upload not confirmed");
+  await notice.getByRole("button", { name: "Close" }).click();
   expect(uploads).toHaveLength(1);
   expect(uploads[0].action).toBe("unlisted");
   expect(uploads[0].fragment).toBe(new URL(value).hash);
@@ -629,4 +803,49 @@ test("optimizes an unlisted photo locally and asks separately before upload", as
   expect(Buffer.from(uploads[0].file.data, "base64").length).toBeLessThanOrEqual(200 * 1024);
   await expect(link).toHaveValue(value);
   expect(await signatureRequests(page)).toBe(2);
+});
+
+test("profile publication and edits open one dismissible notice linked to the saved profile", async ({ page }) => {
+  await indexer(page);
+  const sellerAddress = await injectWallet(page);
+  let profile: { sellerAddress: string; username: string; createdAtMs: number } | undefined;
+  let writes = 0;
+  await page.route("**/api/marketplace*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (route.request().method() === "POST") {
+      const { action, data } = route.request().postDataJSON();
+      expect(action).toBe(profile ? "edit" : "create");
+      profile = { ...data, sellerAddress, createdAtMs: Date.now() };
+      writes++;
+      return route.fulfill({ status: 201, json: profile });
+    }
+    if (query.has("username")) return route.fulfill({ json: { available: true } });
+    if (query.has("seller")) return route.fulfill({ json: { revision: writes, issuedAtMs: Date.now() } });
+    return route.fulfill({ json: { profiles: profile ? [profile] : [], listings: [] } });
+  });
+  await page.goto("/profile");
+  await connect(page);
+  await page.getByLabel("Display name").fill("Test seller");
+  const notice = page.getByRole("dialog", { name: "Public profile", exact: true });
+  for (const [index, username] of ["test.seller", "new.seller"].entries()) {
+    await page.getByLabel("Username").fill(username);
+    await page.getByRole("button", { name: index ? "Sign and update profile" : "Sign and publish profile" }).click();
+    await page.getByRole("button", { name: "Confirm and sign" }).click();
+    await expect(notice.getByRole("status")).toHaveText("Profile published.");
+    await expect(page.locator("dialog[open]")).toHaveCount(1);
+    await expect(page.locator("form .alert")).toHaveCount(0);
+    const view = notice.getByRole("link", { name: "View profile" });
+    await expect(view).toHaveAttribute("href", "/@" + username);
+    if (index === 0) {
+      await notice.getByRole("button", { name: "Close" }).click();
+      await expect(notice).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Sign and update profile" })).toBeDisabled();
+      await page.setViewportSize({ width: 320, height: 640 });
+    } else {
+      await view.click();
+      await expect(page).toHaveURL(/\/@new\.seller$/);
+      await expect(page.getByRole("heading", { name: "Test seller" })).toBeVisible();
+    }
+    expect(writes).toBe(index + 1);
+  }
 });

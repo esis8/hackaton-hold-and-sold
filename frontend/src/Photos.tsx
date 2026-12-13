@@ -71,28 +71,35 @@ export function AvatarImage({ profile, fallback }: { profile: Identity; fallback
     ? <img src={src} alt="" loading="lazy" onError={() => setFailed(src)} /> : fallback}</span>;
 }
 
-export function Photo({ image, title, fragment }: { image?: OfferImage; title: string; fragment?: string }) {
+export function Photo({ image, title, fragment, deferDetail }: {
+  image?: OfferImage; title: string; fragment?: string; deferDetail?: boolean;
+}) {
+  const [enlarged, setEnlarged] = useState<string>();
+  const detail = deferDetail && enlarged !== fragment ? undefined : fragment;
   const [large, setLarge] = useState<{ fragment: string; image: OfferImage }>();
   const viewer = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (!fragment) return;
+    if (!detail) return;
     const request = new AbortController();
     const stop = whenVisible(() => {
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
-      void loadListingPhoto(fragment, signal).then(value => {
-        if (value && !signal.aborted) setLarge({ fragment, image: value });
+      void loadListingPhoto(detail, signal).then(value => {
+        if (value && !signal.aborted) setLarge({ fragment: detail, image: value });
       }).catch(() => {
         // The signed thumbnail works independently of photo storage.
       });
     });
     return () => { stop(); request.abort(); };
-  }, [fragment]);
-  const expanded = large && large.fragment === fragment ? large.image : undefined;
+  }, [detail]);
+  const expanded = large && large.fragment === detail ? large.image : undefined;
   const src = useMemo(() => image && imageSource(expanded ?? image), [expanded, image]);
   if (!src) return <div className="photo photo-empty"><Camera />Your photo will appear here</div>;
   return <div className="photo">
     <img src={src} alt={title} onError={() => { if (expanded) setLarge(undefined); }} />
-    <button type="button" className="zoom" aria-label="Enlarge photo" aria-haspopup="dialog" onClick={() => viewer.current?.showModal()}>
+    <button type="button" className="zoom" aria-label="Enlarge photo" aria-haspopup="dialog" onClick={() => {
+      setEnlarged(fragment);
+      viewer.current?.showModal();
+    }}>
       <Maximize2 />
     </button>
     <dialog className="lightbox" ref={viewer} aria-label="Item photo preview">

@@ -1,15 +1,46 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
 import type { ReservationDatum } from "hold-and-sold-off-chain";
 import type { ConnectedWallet } from "./wallet";
 
+export type Notice = {
+  title: string;
+  message: string;
+  danger?: boolean;
+  action?: { label: string; href: string };
+};
+
 export type WalletContext = {
+  notify(notice: Notice): void;
   wallet?: ConnectedWallet;
+  restoring: boolean;
   selectedPreprod: boolean;
   setPublishing(active: boolean): void;
   openWallet(): void;
-  walletError(error: unknown): void;
+  walletError(error: unknown): boolean;
 };
+
+export function Skeleton({ width = "100%", height = "1em" }: { width?: string; height?: string }) {
+  return <span className="skeleton" aria-hidden="true" style={{ width, height }} />;
+}
+
+export function Switch({ checked, onChange, disabled, children }: {
+  checked: boolean; onChange(value: boolean): void; disabled?: boolean; children: ReactNode;
+}) {
+  return <label className="toggle">
+    <span>{children}</span>
+    <input type="checkbox" role="switch" checked={checked} disabled={disabled}
+      onChange={event => onChange(event.target.checked)} />
+  </label>;
+}
+
+// Both explanations size the same grid cell, even when only one is visible.
+export function SwitchHint({ checked, on, off }: { checked: boolean; on: string; off: string }) {
+  return <small className="switch-hint">
+    <span aria-hidden={!checked}>{on}</span>
+    <span aria-hidden={checked}>{off}</span>
+  </small>;
+}
 
 export function Facts({ children }: { children: ReactNode }) {
   return <dl className="facts">{children}</dl>;
@@ -31,6 +62,48 @@ export function PaymentAddresses({ datum, refund }: { datum: ReservationDatum; r
 
 export function Alert({ children, danger = false }: { children: ReactNode; danger?: boolean }) {
   return <div className={danger ? "alert danger" : "alert"} role={danger ? "alert" : "status"}>{children}</div>;
+}
+
+export function Modal({ className, titleId, descriptionId, dismiss, children }: {
+  className: string;
+  titleId: string;
+  descriptionId?: string;
+  dismiss(): void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const panel = dialog.current!;
+    panel.showModal();
+    return () => panel.close();
+  }, []);
+
+  return <dialog ref={dialog} className={className} aria-labelledby={titleId} aria-describedby={descriptionId}
+    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
+    {children}
+  </dialog>;
+}
+
+export function NoticeDialog({ notice, dismiss, children }: {
+  notice: Notice;
+  dismiss(): void;
+  children?: ReactNode;
+}) {
+  const { title, message, danger, action } = notice;
+  const titleId = useId();
+  const descriptionId = useId();
+  return <Modal className="notice-dialog" titleId={titleId} descriptionId={descriptionId} dismiss={dismiss}>
+    <div className="form">
+      <h2 id={titleId}>{title}</h2>
+      <Alert danger={danger}><span id={descriptionId}>{message}</span></Alert>
+      <div className="buttons">
+        <button type="button" className={action || children ? "secondary" : undefined} onClick={dismiss}>Close</button>
+        {action && <a className="button" href={action.href}>{action.label}</a>}
+        {children}
+      </div>
+    </div>
+  </Modal>;
 }
 
 export function Share({ label, value }: { label: string; value: string }) {

@@ -4,7 +4,7 @@ import { CopyButton } from "./Icons";
 import { checkWalletFunds } from "./preprod";
 import { tada } from "./links";
 import { humanError } from "./status";
-import { Alert } from "./ui";
+import { Alert, Modal, type WalletContext } from "./ui";
 import { checkIdentity, connect, extensions, getPayer, type ConnectedWallet } from "./wallet";
 
 function Balance({ wallet, selected }: { wallet: ConnectedWallet; selected: boolean }) {
@@ -25,27 +25,21 @@ function Balance({ wallet, selected }: { wallet: ConnectedWallet; selected: bool
 
 export function WalletDialog({ actions, wallet, selectedPreprod, walletError, choose, disconnect, close }: {
   selectedPreprod: boolean;
-  walletError(error: unknown): void;
+  walletError: WalletContext["walletError"];
   actions: ReturnType<typeof extensions>;
   wallet?: ConnectedWallet;
   choose(wallet: ConnectedWallet): void;
   disconnect(): void;
   close(): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [output, setOutput] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [waiting, setWaiting] = useState("");
   const attempt = useRef<AbortController | null>(null);
   const cancel = () => { attempt.current?.abort(); close(); };
-  useLayoutEffect(() => {
-    const panel = dialog.current!;
-    panel.showModal();
-    return () => { attempt.current?.abort(); panel.close(); };
-  }, []);
-  return <dialog className="wallet-dialog" ref={dialog} aria-labelledby="wallet-dialog-title" onCancel={cancel}
-    onClick={event=>{ if (event.target===dialog.current) cancel(); }}>
+  useLayoutEffect(() => () => attempt.current?.abort(), []);
+  return <Modal className="wallet-dialog" titleId="wallet-dialog-title" dismiss={cancel}>
     <div className="wallet-content">
     <div className="heading-row">
       {wallet && <span className="wallet-icon">{wallet.name[0].toUpperCase()}</span>}
@@ -69,7 +63,7 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
           if (!amount) throw new Error("Missing lovelace amount.");
           setOutput(control.input.txHash + "#" + control.input.outputIndex + " · " + tada(BigInt(amount.quantity)));
         } catch (failure) {
-          walletError(failure);
+          if (walletError(failure)) return;
           setError(humanError(failure, "Could not check the wallet. Reconnect and try again."));
         } finally {
           setBusy(false);
@@ -114,5 +108,5 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
     {wallet && <button className="disconnect" type="button" disabled={busy} onClick={disconnect}><LogOut />Disconnect</button>}
     <small className="center">We never ask for your recovery phrase. After disconnecting, you’ll stay disconnected until you connect again.</small>
     </div>
-  </dialog>;
+  </Modal>;
 }

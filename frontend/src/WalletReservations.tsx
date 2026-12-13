@@ -4,14 +4,14 @@ import { dateTime, receiptFragment, tada } from "./links";
 import { listingPreview } from "./listingPreview";
 import { walletReservations } from "./preprod";
 import { humanError, statuses } from "./status";
-import { Alert } from "./ui";
+import { Alert, Skeleton, type WalletContext } from "./ui";
 import type { ConnectedWallet } from "./wallet";
 
 type Props = {
   wallet: ConnectedWallet;
   disabled: boolean;
   open(fragment: string): void;
-  walletError(error: unknown): void;
+  walletError: WalletContext["walletError"];
 };
 
 function ReservationRow({ row, purchase, disabled, open, wallet }: Pick<Props, "disabled" | "open" | "wallet"> & {
@@ -38,11 +38,12 @@ function ReservationRow({ row, purchase, disabled, open, wallet }: Pick<Props, "
   </li>;
 }
 
-export function WalletReservations({ wallet, disabled, open, walletError }: Props) {
+export function WalletReservations({ wallet, disabled, open, walletError }: Omit<Props, "wallet"> & { wallet?: ConnectedWallet }) {
   const [list, setList] = useState<WalletReservation[]>();
   const [attempt, retry] = useState(0);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!wallet) return;
     const request = new AbortController();
     const { signal } = request;
     setError("");
@@ -51,7 +52,7 @@ export function WalletReservations({ wallet, disabled, open, walletError }: Prop
       if (!signal.aborted) setList(result);
     }).catch((failure: unknown) => {
       if (signal.aborted) return;
-      walletError(failure);
+      if (walletError(failure)) return;
       setError(humanError(failure, "Could not load all reservations. Check your connection and refresh."));
     });
     return () => request.abort();
@@ -64,15 +65,15 @@ export function WalletReservations({ wallet, disabled, open, walletError }: Prop
       <button type="button" className="secondary" disabled={loading || disabled}
         onClick={() => retry(n => n + 1)}>Refresh history</button>
     </div>
-    {loading && <Alert>Checking purchases and sales on Preprod…</Alert>}
+    {loading && <span role="status" className="sr">Checking purchases and sales on Preprod…</span>}
     {error && <Alert danger>{error}</Alert>}
-    {list && (["buyer", "seller"] as const).map(role => {
+    {!error && (["buyer", "seller"] as const).map(role => {
       const purchase = role === "buyer";
       const label = purchase ? "Purchases" : "Sales";
-      const items = list.filter(row => row.role === role || row.role === "both");
-      return <section key={role} aria-label={label}>
-        <h3>{label} <span>{items.length.toLocaleString("en-US")}</span></h3>
-        {items.length ? <ul>{items.map(row =>
+      const items = list?.filter(row => row.role === role || row.role === "both");
+      return <section key={role} aria-label={label} aria-busy={loading}>
+        <h3>{label} <span>{items?.length.toLocaleString("en-US")}</span></h3>
+        {!items || !wallet ? <Skeleton width="60%" height="1.45em" /> : items.length ? <ul>{items.map(row =>
           <ReservationRow wallet={wallet} key={row.ref} row={row} purchase={purchase} disabled={disabled} open={open} />)}
         </ul> : <p className="muted">No {label.toLowerCase()} for this wallet.</p>}
       </section>;

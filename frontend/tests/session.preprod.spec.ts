@@ -36,7 +36,7 @@ async function wallet(page: Page, id: "test" | "lace" = "test") {
 }
 
 const origin = "http://127.0.0.1:4183";
-const connected = (page: Page) => page.getByRole("banner").getByRole("button", { name: /^Connected wallet test[.]{3}[a-z0-9]{4}$/ });
+const connected = (page: Page) => page.getByRole("banner").getByRole("button", { name: /^Connected wallet test[.]{3}[a-z0-9]{5}$/ });
 const disconnected = (page: Page) => page.getByRole("banner").getByRole("button", { name: "Connect wallet" });
 
 async function authorize(page: Page, query = "", id: "test" | "lace" = "test") {
@@ -46,23 +46,35 @@ async function authorize(page: Page, query = "", id: "test" | "lace" = "test") {
   await page.getByRole("dialog").getByRole("button", { name: "Session wallet" }).click();
 }
 
-test("shows the wallet status and the last four address characters in the header", async ({ page }) => {
+const notice = (page: Page) => page.getByRole("dialog", { name: "Wallet connection" });
+
+async function closeNotice(page: Page) {
+  await notice(page).getByRole("button", { name: "Close" }).click();
+  await expect(notice(page)).toHaveCount(0);
+}
+
+test("shows the profile fallback and the last five address characters above the wallet menu", async ({ page }) => {
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
   await authorize(page);
   const button = connected(page);
   await expect(button).toBeVisible();
   await page.mouse.move(0, 0);
-  await expect(button).toHaveCSS("background-color", "rgb(224, 246, 233)");
-  await expect(page.locator(".network i")).toHaveCSS("background-color", "rgb(22, 133, 81)");
-  const label = await button.innerText();
+  await expect(button.locator(".avatar")).toHaveText("S");
+  await expect(button.locator(".wallet-avatar")).toHaveCSS("border-top-color", "rgb(11, 124, 81)");
+  await expect(button.locator(".wallet-avatar i")).toHaveCSS("background-color", "rgb(11, 124, 81)");
+  const label = await button.locator(".wallet-address").innerText();
   await button.click();
   const dialog = page.getByRole("dialog");
   const address = await dialog.locator("code").first().innerText();
   expect(address).toMatch(/^addr_test1[a-z0-9]+$/);
-  expect(label).toBe("test..." + address.slice(-4));
+  expect(label).toBe("test..." + address.slice(-5));
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(notice(page).getByRole("status")).toHaveText("Wallet disconnected.");
+  await closeNotice(page);
   await page.mouse.move(0, 0);
-  await expect(disconnected(page)).toHaveCSS("background-color", "rgb(243, 244, 246)");
-  await expect(page.locator(".network i")).toHaveCSS("background-color", "rgb(118, 120, 129)");
+  await expect(disconnected(page)).toHaveCSS("background-color", "rgb(0, 107, 209)");
+  await expect(disconnected(page).locator("svg")).toBeVisible();
+  await expect(page.locator("header .wallet-avatar, header .network i")).toHaveCount(0);
 });
 
 test("restores a verified wallet on reload, navigation and another tab, and disconnects all tabs", async ({ page, browser }) => {
@@ -85,6 +97,11 @@ test("restores a verified wallet on reload, navigation and another tab, and disc
   await isolated.close();
   await connected(tab).click();
   await tab.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(notice(page)).toContainText("Wallet disconnected in another tab.");
+  await closeNotice(page);
+  await closeNotice(tab);
+  await expect(tab).toHaveURL(origin + "/");
+  await expect(tab.getByRole("heading", { name: "Marketplace", exact: true })).toBeVisible();
   await expect(disconnected(page)).toBeVisible();
   await expect(disconnected(tab)).toBeVisible();
   await page.reload();
@@ -110,6 +127,7 @@ test("restores Lace once per page and respects an explicit disconnect", async ({
   expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
   await connected(page).click();
   await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await closeNotice(page);
   await expect(disconnected(page)).toBeVisible();
   await page.reload();
   await expect(disconnected(page)).toBeVisible();
@@ -121,6 +139,8 @@ for (const scenario of ["declined", "preview", "changed"]) {
     await authorize(page, "", "lace");
     await expect(connected(page)).toBeVisible();
     await page.goto(origin + "/?case=" + scenario);
+    await expect(notice(page).getByRole("alert")).toContainText(/wallet|reconnect|Preprod/i);
+    await closeNotice(page);
     await expect(disconnected(page)).toBeVisible();
     expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
     expect(await page.evaluate(() => sessionStorage.getItem("hold-and-sold/preprod/wallet-v1"))).toBeNull();
@@ -135,8 +155,9 @@ for (const scenario of ["revoked", "error", "mainnet", "preview", "changed"]) {
     await authorize(page);
     await expect(connected(page)).toBeVisible();
     await page.goto(origin + "/?case=" + scenario);
+    await expect(notice(page).getByRole("alert")).toContainText(/wallet|reconnect|Preprod/i);
+    await closeNotice(page);
     await expect(disconnected(page)).toBeVisible();
-    await expect(page.getByRole("alert").first()).toContainText(/wallet|reconnect|Preprod/i);
     const counters = await walletCalls(page);
     expect(counters.signatures).toBe(0);
     expect(counters.requests).toBe(["revoked", "error"].includes(scenario) ? 0 : 1);
@@ -170,4 +191,36 @@ test("declining access does not connect the wallet", async ({ page }) => {
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText("access was declined");
   await page.getByRole("button", { name: "Close" }).click();
   await expect(disconnected(page)).toBeVisible();
+});
+
+test("a session warning preserves the viewport, dismisses with Escape and never reconnects automatically", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 400 });
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await authorize(page);
+  await expect(connected(page)).toBeVisible();
+  await expect(page.getByText("No listings yet")).toBeVisible();
+  const search = page.getByRole("searchbox");
+  await search.focus();
+  await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 85); });
+  const position = () => page.evaluate(() => {
+    const { x, y, width } = document.querySelector("h1")!.getBoundingClientRect();
+    return { x, y, width, scroll: window.scrollY };
+  });
+  const before = await position();
+  expect(before.scroll).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    const { cardano } = window as unknown as { cardano: { test: { isEnabled(): Promise<boolean> } } };
+    cardano.test.isEnabled = async () => { throw { code: -4 }; };
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(notice(page).getByRole("alert")).toHaveText("Your wallet account changed or disconnected. Reconnect your wallet.");
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
+  await expect(page.locator("main > .alert")).toHaveCount(0);
+  await expect(notice(page).getByRole("button", { name: "Close" })).toBeFocused();
+  expect(await position()).toEqual(before);
+  await page.keyboard.press("Escape");
+  await expect(notice(page)).toHaveCount(0);
+  await expect(search).toBeFocused();
+  expect(await position()).toEqual(before);
+  expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
 });

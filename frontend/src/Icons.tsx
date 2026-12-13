@@ -1,5 +1,5 @@
 import { Check, Copy, Info, LockKeyhole, Plus, Share, Timer, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { OfferStatus } from "hold-and-sold-off-chain";
 
 export const labels: Record<OfferStatus, string> = {
@@ -11,8 +11,13 @@ export function Badge({ status }: { status: OfferStatus }) {
   return <span className={"badge " + status}><Icon />{labels[status]}</span>;
 }
 
-export function CopyButton({ value, label, share = false }: { value: string; label: string; share?: boolean }) {
+export function CopyButton({ value, label, share = false, iconOnly = false }: { value: string; label: string; share?: boolean; iconOnly?: boolean }) {
   const [result, setResult] = useState("");
+  useEffect(() => {
+    if (!iconOnly || result !== "Copied") return;
+    const timer = window.setTimeout(() => setResult(""), 2000);
+    return () => window.clearTimeout(timer);
+  }, [iconOnly, result]);
   async function copy() {
     setResult("");
     try {
@@ -31,7 +36,7 @@ export function CopyButton({ value, label, share = false }: { value: string; lab
     <button className={"secondary copy " + (share ? "share-profile" : "")} type="button" onClick={() => void copy()}
       aria-label={result === "Copied" ? result : label}>
       {result === "Copied" ? <Check /> : share ? <Share /> : <Copy />}
-      {result === "Copied" ? result : (share || label === "Copy") && label}
+      {!iconOnly && (result === "Copied" ? result : (share || label === "Copy") && label)}
     </button>
     {result === "manual" && <input aria-label={label + " manually"} readOnly value={value} onFocus={event => event.target.select()} />}
   </>;

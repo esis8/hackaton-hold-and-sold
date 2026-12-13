@@ -1,6 +1,6 @@
-import { Clock3, FlaskConical, Plus, Store, UserRound } from "lucide-react";
+import { Clock3, FlaskConical, Plus, Store, UserRound, Wallet } from "lucide-react";
 import { WalletDialog } from "./WalletDialog";
-import { Marketplace } from "./Marketplace";
+import { Avatar, Marketplace, useMarket } from "./Marketplace";
 import { PhotoScope } from "./Photos";
 import { Profile } from "./Profile";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -11,7 +11,7 @@ import { pendingFrom, readPending, savePending, type Action, type Quote } from "
 import { accountId, disconnectWallet, previousWallet, rememberWallet, restoreWallet, savedWallet, watchSession } from "./walletSession";
 import { chain, preprodPayer } from "./preprod";
 import { network, queryReceipt, simulated, verifyOffer } from "./runtime";
-import { Alert, Facts, PaymentAddresses, Row } from "./ui";
+import { Alert, Facts, NoticeDialog, PaymentAddresses, Row, Skeleton, type Notice } from "./ui";
 import { OfferView, Publish, ReceiptView } from "./views";
 import { humanError } from "./status";
 import { checkIdentity, extensions, signTransaction, WalletChanged, WrongWalletNetwork, type ConnectedWallet } from "./wallet";
@@ -24,7 +24,7 @@ export function App() {
   useEffect(() => {
     const changed = () => {
       setQuote(undefined);
-      setError("");
+      setNotice(current => current?.reconnect ? current : undefined);
       setLinkVersion(version => version + 1);
     };
     window.addEventListener("hashchange", changed);
@@ -34,14 +34,18 @@ export function App() {
   const [publishing, setPublishing] = useState(false);
   const [walletMenu, setWalletMenu] = useState(false);
   const [selectedPreprod, setSelectedPreprod] = useState(false);
-  const [walletMessage, setWalletMessage] = useState("");
+  const [notice, setNotice] = useState<Notice & { reconnect?: boolean }>();
+  const warnWallet = useCallback((message: string) => {
+    setWalletMenu(false);
+    setNotice({ title: "Wallet connection", message, danger: true, reconnect: true });
+  }, []);
+  const transactionError = (message: string) => setNotice({ title: "Transaction issue", message, danger: true });
   const [actions, setActions] = useState(() => extensions());
   const [quote, setQuote] = useState<Quote>();
   const [pending, setPending] = useState(() => readPending(network));
   const showPending = simulated || Boolean(wallet && pending?.account === accountId(wallet));
   const canRedirect = useRef(showPending);
   canRedirect.current = showPending;
-  const [error, setError] = useState("");
   const [stage, setStage] = useState("");
   const [reconciling, setReconciling] = useState(false);
   const [progress, setProgress] = useState("");
@@ -51,8 +55,8 @@ export function App() {
 
   useEffect(() => {
     if (quote) quotePanel.current?.focus();
-    else if (pending || stage || error) window.scrollTo({ top: 0 });
-  }, [quote, pending, stage, error]);
+    else if (pending || stage) window.scrollTo({ top: 0 });
+  }, [quote, pending, stage]);
 
   useEffect(() => {
     if (simulated) return;
@@ -62,7 +66,7 @@ export function App() {
     const timer = window.setTimeout(() => {
       controller.abort();
       rememberWallet();
-      setWalletMessage("The wallet did not respond. Open your extension and reconnect.");
+      warnWallet("The wallet did not respond. Open your extension and reconnect.");
       setRestoring(false);
     }, 20_000);
     const stop = watchSession((account) => {
@@ -71,11 +75,10 @@ export function App() {
       window.clearTimeout(timer);
       rememberWallet();
       setWallet(undefined);
-      setWalletMenu(false);
       setQuote(undefined);
       setSelectedPreprod(false);
       setRestoring(false);
-      setWalletMessage("Wallet disconnected in another tab.");
+      warnWallet("Wallet disconnected in another tab.");
     });
     void previousWallet().then(async (previous) => {
       if (!previous || signal.aborted) return;
@@ -88,14 +91,14 @@ export function App() {
     }).catch((failure: unknown) => {
       if (signal.aborted) return;
       rememberWallet();
-      setWalletMessage(humanError(failure, "Could not restore wallet access. Open your extension and reconnect."));
+      warnWallet(humanError(failure, "Could not restore wallet access. Open your extension and reconnect."));
     }).finally(() => {
       candidate = undefined;
       window.clearTimeout(timer);
       if (!signal.aborted) setRestoring(false);
     });
     return () => { controller.abort(); window.clearTimeout(timer); stop?.(); };
-  }, []);
+  }, [warnWallet]);
 
   const walletError = useCallback((event: unknown) => {
     if (event instanceof WalletChanged || event instanceof WrongWalletNetwork) {
@@ -103,25 +106,29 @@ export function App() {
       setWallet(undefined);
       setQuote(undefined);
       setSelectedPreprod(false);
-      setWalletMessage(humanError(event, "Check your wallet connection."));
+      warnWallet(humanError(event, "Check your wallet connection."));
+      return true;
     }
-  }, []);
+    return false;
+  }, [warnWallet]);
   const openWallet = () => {
     if (restoring) return;
+    setNotice(undefined);
     setActions(extensions());
     setWalletMenu(true);
   };
-  const shared = { wallet, selectedPreprod, setPublishing, openWallet, walletError };
+  const shared = { wallet, restoring, selectedPreprod, setPublishing, openWallet, walletError, notify: setNotice };
 
   useEffect(() => {
     if (!wallet) return;
     let active = true;
+    let notified = false;
     const check = () => {
       if (occupied.current || document.hidden) return;
-      void checkIdentity(wallet).catch((failure: unknown) => {
-        if (!active) return;
-        walletError(failure);
-        setWalletMessage(humanError(failure, "The wallet extension is not responding. Reconnect your wallet."));
+      void checkIdentity(wallet).then(() => { notified = false; }).catch((failure: unknown) => {
+        if (!active || walletError(failure) || notified) return;
+        notified = true;
+        warnWallet(humanError(failure, "The wallet extension is not responding. Reconnect your wallet."));
       });
     };
     window.addEventListener("focus", check);
@@ -131,7 +138,7 @@ export function App() {
       window.removeEventListener("focus", check);
       window.clearInterval(timer);
     };
-  }, [wallet, walletError]);
+  }, [wallet, walletError, warnWallet]);
 
   const reconcile = useCallback(async () => {
     if (restoring || !pending || checking.current || occupied.current) return;
@@ -180,7 +187,6 @@ export function App() {
     if (pending || quote || occupied.current) return;
     if (!simulated && !wallet) { openWallet(); return; }
     occupied.current = true;
-    setError("");
     setStage("Checking terms and network fees…");
     try {
       if (simulated) {
@@ -193,7 +199,7 @@ export function App() {
       if (action === "reserve") {
         const offer = await verifyOffer(location.hash);
         if (offer.offerId !== input.offer?.offerId || await protocol.queryOfferStatus(offer) !== "available") {
-          setError("This offer is no longer available. Refresh its status before continuing.");
+          transactionError("This offer is no longer available. Refresh its status before continuing.");
           return;
         }
       }
@@ -202,8 +208,8 @@ export function App() {
         : await protocol.buildRefund(input.reservation!.ref, payer);
       setQuote({ ...transaction, action, walletAddress: wallet.address });
     } catch (failure) {
-      walletError(failure);
-      setError(humanError(failure, "Could not prepare the transaction. Refresh the status and check your provider.", action === "reserve"));
+      if (walletError(failure)) return;
+      transactionError(humanError(failure, "Could not prepare the transaction. Refresh the status and check your provider.", action === "reserve"));
     } finally {
       setStage("");
       occupied.current = false;
@@ -213,12 +219,11 @@ export function App() {
   async function send() {
     if (!quote || pending || occupied.current) return;
     if (!quote.simulation && wallet?.address !== quote.walletAddress) {
-      setError("Your account changed after you prepared the transaction. Prepare it again.");
+      transactionError("Your account changed after you prepared the transaction. Prepare it again.");
       setQuote(undefined);
       return;
     }
     occupied.current = true;
-    setError("");
     let attempt: ReturnType<typeof pendingFrom> | undefined;
     try {
       let signed = "";
@@ -236,8 +241,7 @@ export function App() {
       const hash = quote.simulation ? fixtureSend(quote.txHash) : await wallet!.api.submitTx(signed);
       if (hash.toLowerCase() === attempt.hash) attempt = { ...attempt, submission: "sent" };
     } catch (failure) {
-      walletError(failure);
-      if (!attempt) setError(humanError(failure, "Could not sign. Check your wallet and try again."));
+      if (!walletError(failure) && !attempt) transactionError(humanError(failure, "Could not sign. Check your wallet and try again."));
     } finally {
       if (attempt) {
         savePending(attempt);
@@ -250,7 +254,7 @@ export function App() {
   }
 
   const walletLabel = wallet
-    ? wallet.address.replace(/^addr_/, "").slice(0, 4) + "..." + wallet.address.slice(-4)
+    ? wallet.address.replace(/^addr_/, "").slice(0, 4) + "..." + wallet.address.slice(-5)
     : restoring ? "Restoring wallet…" : "Connect wallet";
   const path = location.pathname;
   const viewingOffer = path === "/offer" || location.hash.startsWith("#hs1=");
@@ -261,10 +265,13 @@ export function App() {
   const selling = path === "/sell" || simulated;
   const profile = path === "/profile";
   const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : selling ? "/sell" : profile ? "/profile" : "/";
+  const session = restoring ? savedWallet() : undefined;
+  const market = useMarket(!simulated && (route === "/" || viewingOffer || Boolean(wallet)), route === "/");
+  const own = wallet && market.snapshot?.profiles.find(p => p.sellerAddress === wallet.address);
   const links = [
     { href: "/", title: "Marketplace", short: "Market", Icon: Store },
     { href: "/sell", title: simulated ? "Examples" : "List an item", short: "Sell", Icon: Plus },
-    { href: "/reservation", title: simulated || !wallet ? "Verify reservation" : "Purchases & sales", short: "History", Icon: Clock3 },
+    { href: "/reservation", title: simulated || (!wallet && !session) ? "Verify reservation" : "Purchases & sales", short: "History", Icon: Clock3 },
     { href: "/profile", title: "Your profile", short: "Profile", Icon: UserRound },
   ].filter(link=>!simulated || link.href==="/sell" || link.href==="/reservation");
   const mobileTitle = viewingOffer ? "Offer" : viewingReceipt ? "History" : storefront !== undefined ? "@" + storefront :
@@ -282,13 +289,25 @@ export function App() {
         </a>
         <nav className="segmented" aria-label="Main navigation">
           {links.filter(link=>link.href!=="/profile").map(link =>
-            <a key={link.href} href={link.href} aria-current={route === link.href ? "page" : undefined}>{link.title}</a>)}
+            <a key={link.href} href={link.href} aria-current={route === link.href || (viewingOffer && link.href === "/") ? "page" : undefined}>{link.title}</a>)}
         </nav>
-        <div className={wallet ? "top-actions connected" : "top-actions"}>
-          <span className={simulated ? "network demo" : "network"}><FlaskConical />{simulated ? "Simulation" : "Preprod"}<i aria-hidden="true" /></span>
+        <div className={wallet || session ? "top-actions connected" : "top-actions"}>
+          <span className={simulated ? "network demo" : "network"}><FlaskConical />{simulated ? "Simulation" : "Preprod"}</span>
           {!simulated && <button type="button" className="wallet-button" aria-haspopup="dialog" aria-expanded={walletMenu}
-            aria-label={wallet ? "Connected wallet " + walletLabel : undefined}
-            disabled={Boolean(stage || publishing || restoring)} onClick={openWallet}>{walletLabel}</button>}
+            aria-label={wallet ? "Connected wallet " + walletLabel : walletLabel} aria-busy={restoring}
+            disabled={Boolean(stage || publishing || restoring)} onClick={openWallet}>
+            {wallet ? <>
+              <span className="wallet-avatar" aria-hidden="true">
+                {!market.snapshot && !market.error ? <Skeleton height="100%" /> :
+                  <Avatar profile={own ?? { displayName: wallet.name, username: "", showListings: false }} />}
+                <i />
+              </span>
+              <span className="wallet-address">{walletLabel}</span>
+            </> : session ? <>
+              <span className="wallet-avatar"><Skeleton height="100%" /></span>
+              <Skeleton width="6em" />
+            </> : <><Wallet /><span>Connect<span className="wallet-word"> wallet</span></span></>}
+          </button>}
         </div>
       </div>
     </header>
@@ -299,12 +318,11 @@ export function App() {
 
     <main className="shell" id="main-content" tabIndex={-1}>
       {simulated && <div className="demo-banner">Simulation mode. Signatures, transaction hashes and statuses are examples. No funds move on Preprod.</div>}
-      {walletMessage && <Alert danger>{walletMessage}</Alert>}
+      {session && !session.magic && <div className="check" aria-busy="true"><Skeleton height="1.45em" /></div>}
       {wallet && !wallet.api.cip142 && <label className="check">
         <input type="checkbox" checked={selectedPreprod} onChange={(event) => { setSelectedPreprod(event.target.checked); rememberWallet(wallet, event.target.checked); }} />
         I selected Preprod in my wallet extension. Hold & Sold will verify my UTxOs before signing.
       </label>}
-      {error && <Alert danger>{error}</Alert>}
       {stage && <Alert>{stage}</Alert>}
 
       {pending && !showPending && !restoring && <Alert>A previous submission is being checked. Reconnect the submitting wallet to see details.</Alert>}
@@ -318,12 +336,12 @@ export function App() {
         <button className="secondary" type="button" onClick={() => void reconcile()} disabled={reconciling}>{reconciling ? "Checking…" : "Check confirmation"}</button>
       </section>}
 
-      {viewingOffer ? <OfferView key={linkVersion} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
-        : viewingReceipt ? <ReceiptView key={linkVersion} wallet={wallet} walletError={walletError} disabled={busy}
+      {viewingOffer ? <OfferView key={linkVersion} market={market} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
+        : viewingReceipt ? <ReceiptView key={linkVersion} wallet={wallet} walletError={walletError} restoring={Boolean(session)} disabled={busy}
           close={(action, reservation) => void prepare(action, { reservation })} />
-        : selling ? <Publish context={shared} />
-        : profile ? <Profile context={shared} />
-        : <Marketplace address={wallet?.address} username={storefront} />}
+        : selling ? <Publish context={shared} market={market} />
+        : profile ? <Profile context={shared} market={market} />
+        : <Marketplace key={linkVersion} market={market} own={own} username={storefront} restoring={Boolean(session)} />}
 
       {quote && <aside ref={quotePanel} tabIndex={-1} className="panel quote" role="region" aria-label="Review transaction" aria-live="polite">
         <div>
@@ -345,11 +363,25 @@ export function App() {
         </div>
       </aside>}
 
+      {notice && <NoticeDialog notice={notice} dismiss={() => setNotice(undefined)}>
+        {notice.reconnect && <button type="button" disabled={Boolean(stage || publishing || restoring)}
+          onClick={openWallet}>Reconnect wallet</button>}
+      </NoticeDialog>}
+
       {walletMenu && <WalletDialog actions={actions} wallet={wallet} selectedPreprod={selectedPreprod} walletError={walletError} close={() => setWalletMenu(false)}
-        disconnect={() => { disconnectWallet(); setWallet(undefined); setQuote(undefined); setSelectedPreprod(false); setWalletMenu(false); setWalletMessage("Wallet disconnected."); }}
+        disconnect={() => {
+          disconnectWallet();
+          history.replaceState(null, "", "/");
+          setLinkVersion(version => version + 1);
+          window.scrollTo({ top: 0 });
+          setWallet(undefined);
+          setQuote(undefined);
+          setSelectedPreprod(false);
+          setWalletMenu(false);
+          setNotice({ title: "Wallet connection", message: "Wallet disconnected." });
+        }}
         choose={(connected) => {
           rememberWallet(connected);
-          setWalletMessage("");
           setWallet(connected);
           setQuote(undefined);
           setSelectedPreprod(false);
