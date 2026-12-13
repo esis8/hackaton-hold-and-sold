@@ -1,6 +1,6 @@
-import { listingStatus, readPublicListing } from "../server/marketplace.mjs";
+import { readPublicListing } from "../server/marketplace.mjs";
 import { readPhoto } from "../server/marketplaceImages.mjs";
-import { drawCard } from "./card.mjs";
+import { previewPhoto } from "./card.mjs";
 
 const headers = {
   "Cache-Control": "private, no-store",
@@ -23,7 +23,7 @@ function metadata(template, url, title) {
     '<meta property="og:title" content="' + label + '">',
     '<meta property="og:description" content="View the signed offer and check availability on Cardano Preprod.">',
     '<meta property="og:url" content="' + link + '">',
-    '<meta property="og:image" content="' + link + '/card.jpg">',
+    '<meta property="og:image" content="' + link + '/card.jpg?v=2">',
     '<meta property="og:image:width" content="960">',
     '<meta property="og:image:height" content="960">',
     '<meta property="og:image:type" content="image/jpeg">',
@@ -49,12 +49,10 @@ export async function offerPreview(request, id, card, config) {
       return reply(metadata(await config.template(), url, item.offer.terms.title), 200, "text/html; charset=utf-8");
     }
     if (request.method === "HEAD") return reply(null, 200, "image/jpeg");
-    const state = await config.status([item.offer]).catch(() => undefined);
-    const status = listingStatus(item.command, item.offer, state?.results[0]);
     const photo = await readPhoto(item.command, config.images)
       .then(async response => Buffer.from(await response.arrayBuffer()))
       .catch(() => Buffer.from(item.offer.image.bytes));
-    const image = await drawCard(config.sharp, photo, item.offer.terms, status);
+    const image = await previewPhoto(config.sharp, photo);
     return reply(image, 200, "image/jpeg");
   } catch {
     return reply("Preview unavailable. Try again later.", 503, "text/plain; charset=utf-8");

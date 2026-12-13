@@ -5,7 +5,8 @@ import { Photo } from "./Photos";
 import { ListingWindow, periodLabel, publicDays, useListingWindow } from "./ListingWindow";
 import { findPublicListing, listingExpiry, publishListing, saveUnlistedPhoto } from "./marketplaceClient";
 import { Badge } from "./Icons";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FormNotice, requiredField, ValidatedForm, type Warn } from "./FormFeedback";
 import {
   encodeOfferFragment, imageHash, offerPayloadHex, ProtocolError,
   type FeeTerms, type OfferStatus, type OfferImage, type OfferTerms, type Receipt, type ReservationQuery, type SignedOffer,
@@ -49,7 +50,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
   const [consent, setConsent] = useState("");
   const [uploaded, setUploaded] = useState(false);
   const [presentation, setPresentation] = useState<PreparedPhoto>();
-  const [uploading, setUploading] = useState(false);
+  const [uploading, setUploading] = useState<"publish" | "retry">();
   const reader = useRef<AbortController | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const upload = useRef<AbortController | null>(null);
@@ -64,6 +65,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
   const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
+  const showResult = Boolean(link) && uploading !== "publish";
   const windowLength = useListingWindow(publicOffer);
   const [signed, setSigned] = useState<SignedOffer>();
   const signedId = signed?.offerId;
@@ -109,7 +111,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
     const request = new AbortController();
     upload.current = request;
     setError("");
-    setUploading(true);
+    setUploading(active.current ? "publish" : "retry");
     context.setPublishing(true);
     setWorking(publicOffer ? "Sign once more to publish the offer and photo." : "Sign to upload the optimized photo for this link.");
     try {
@@ -138,16 +140,25 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
     } finally {
       upload.current = null;
       if (!relist?.signal.aborted) context.setPublishing(false);
-      setUploading(false);
+      setUploading(undefined);
       setWorking("");
     }
   }
 
-  async function publish(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function publish(warn: Warn) {
     if (active.current || processing || link || context.restoring) return;
     if (!context.wallet) { context.openWallet(); return; }
     if (!terms || !windowLength.valid) return;
+    const headline = title.trim().normalize("NFC");
+    if (new TextEncoder().encode(headline).length > 120) return warn("#title", "Shorten the title to 120 bytes or less.");
+    let principalLovelace: bigint;
+    try {
+      principalLovelace = toLovelace(price);
+    } catch (failure) {
+      return warn("#price", humanError(failure, "Enter a valid price in tADA."));
+    }
+    if (principalLovelace <= terms.feeLovelace) return warn("#price", "Enter a price above the seller fee of " + tada(terms.feeLovelace) + ".");
+    if (!photo) return warn(".choose-image", "Choose a photo for your listing.");
     const wallet = context.wallet;
     active.current = true;
     context.setPublishing(true);
@@ -155,16 +166,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
     setLink("");
     setWorking("Checking Preprod terms…");
     try {
-      const headline = title.trim().normalize("NFC");
-      if (!headline || new TextEncoder().encode(headline).length > 120) {
-        throw new ProtocolError("invalid_offer", "The title must be between 1 and 120 bytes.");
-      }
-      if (!photo) throw new ProtocolError("invalid_offer", "Choose a photo for the listing.");
-      const principalLovelace = toLovelace(price);
       if (relist && !reviewing) {
-        if (principalLovelace <= terms.feeLovelace) {
-          throw new ProtocolError("invalid_offer", "The price must exceed the fee of " + tada(terms.feeLovelace) + ".");
-        }
         setReviewing(true);
         return;
       }
@@ -233,16 +235,16 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
       : "We recovered the price from the refund. Add a title and photo, then choose a new reservation period."}</p>
       : <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />}
     <div className="columns">
-      <form className="panel form" onSubmit={(event) => void publish(event)}>
-        <h2>{link && relist ? "New offer signed" : reviewing ? "Review new offer" : "Listing details"}</h2>
+      <ValidatedForm className="panel form" submit={publish}>
+        <h2>{showResult && relist ? "New offer signed" : reviewing ? "Review new offer" : "Listing details"}</h2>
         <fieldset disabled={Boolean(working || (relist && (link || reviewing)))}>
           <div><label htmlFor="title">Title</label>
-          <input id="title" required value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); editDraft(); }} placeholder="e.g. Film camera" /></div>
+          <input id="title" {...requiredField("Enter an item title.")} value={title} maxLength={120} onChange={(event) => { setTitle(event.target.value); editDraft(); }} placeholder="e.g. Film camera" /></div>
           <div className="two-fields">
             <div><label htmlFor="price">Price in tADA</label>
-              <input id="price" inputMode="decimal" required value={price} onChange={(event) => { setPrice(event.target.value); editDraft(); }} placeholder="30" /></div>
+              <input id="price" inputMode="decimal" {...requiredField("Enter a price.")} value={price} onChange={(event) => { setPrice(event.target.value); editDraft(); }} placeholder="30" /></div>
             <div><label htmlFor="duration">Reservation period</label>
-              <select id="duration" required value={duration || ""} onChange={(event) => { setDuration(Number(event.target.value)); editDraft(); }}>
+              <select id="duration" {...requiredField("Choose a reservation period.")} value={duration || ""} onChange={(event) => { setDuration(Number(event.target.value)); editDraft(); }}>
                 {!minutes && relist && <option value="" disabled>Choose a period</option>}
                 {minutes > 0 && minutes !== 5 && minutes !== 15 && <option value={minutes}>{minutes} minutes</option>}
                 <option value={15}>15 minutes</option><option value={5}>5 minutes</option>
@@ -279,7 +281,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
               "JPEG, PNG or WebP up to 15 MB. We resize the photo on this device and strip camera metadata."}</small>}
           </div>
         </fieldset>
-        {!link && <>
+        {!showResult && <>
           <div className="visibility" aria-busy={checkingProfile}>
             {checkingProfile ? <div className="toggle">
               <span className="sr" role="status">Checking your public profile…</span>
@@ -300,32 +302,35 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
             off="Anyone can forward this link. It stays out of Marketplace. Sign separately to upload the optimized photo." />
         </>}
         <ListingWindow value={windowLength} disabled={Boolean(working || reviewing || link)}
-          signedExpiry={link ? signed?.terms.expiresAtMs : undefined} />
+          signedExpiry={showResult ? signed?.terms.expiresAtMs : undefined} />
         <div className="address payout" aria-busy={context.restoring}><span>Payment address</span>
           <code>{context.restoring ? <><Skeleton /><Skeleton width="60%" /></> :
             context.wallet?.address ?? "Connect a wallet to see your payment address."}</code>
         </div>
-        {termsError && <Alert danger>{termsError} <button type="button" className="text-link" onClick={() => void refreshTerms()}>Check fee</button></Alert>}
-        {error && <Alert danger>{error}</Alert>}
-        {working && <Alert>{working} {uploading && <button type="button" className="text-link" onClick={()=>upload.current?.abort()}>Cancel upload</button>}</Alert>}
+        {working ? <FormNotice message={working} pending>
+          {uploading && <button type="button" className="text-link" onClick={() => upload.current?.abort()}>Cancel upload</button>}
+        </FormNotice> : error ? <FormNotice message={error} dismiss={() => setError("")} /> :
+          termsError && <FormNotice message={termsError}>
+            <button type="button" className="text-link" onClick={() => void refreshTerms()}>Check fee</button>
+          </FormNotice>}
         {!terms && !termsError && estimatedPrice > 0n && <div className="mobile-terms" aria-busy="true">
           <Skeleton width="65%" height="1.45em" /><Skeleton width="46%" height="1.45em" />
         </div>}
         {terms && estimatedPrice > terms.feeLovelace && <div className="mobile-terms">
           Seller fee on sale · {tada(terms.feeLovelace)}<strong>You receive {tada(estimatedPrice - terms.feeLovelace)}</strong>
         </div>}
-        {relist && reviewing && !link && <>
+        {relist && reviewing && !showResult && <>
           <p className="notice">{publicOffer ? "Public · Publish on Marketplace after a second signature." :
             "Unlisted · This item won’t appear in Marketplace or Sold. Anyone with the link can view and forward it."} The new offer stays open for {periodLabel(windowLength.minutes)}.</p>
           <button type="button" className="secondary" disabled={Boolean(working)} onClick={() => setReviewing(false)}>Edit details</button>
         </>}
-        {!link && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && (!terms || !windowLength.valid)))}>
+        {!showResult && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && (!terms || !windowLength.valid)))}>
           {relist && !reviewing ? "Review new offer" : context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
         </button>}
-        {link && <>
-          {!uploaded && (presentation || relist?.photo || publicOffer) && !working && <div className="photo-action">
+        {showResult && <>
+          {!uploaded && (presentation || relist?.photo || publicOffer) && <div className="photo-action">
             <p>{publicOffer ? "Check your storefront before retrying publication." : "The link already works with its thumbnail. Add the optimized photo without listing it in search."}</p>
-            <button className="secondary" type="button" disabled={processing} onClick={()=>{
+            <button className="secondary" type="button" disabled={processing || Boolean(working)} onClick={()=>{
               if (context.wallet) void sendPhoto(context.wallet, new URL(link).hash);
             }}>{publicOffer ? "Sign and retry publication" : "Sign and upload photo"}</button>
           </div>}
@@ -338,7 +343,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
           </> : <Share id={relist ? "new-offer" : undefined} label="Signed offer link" value={link} />}
           <a className="text-link" href={publicLink || link}>Open listing</a>
         </>}
-      </form>
+      </ValidatedForm>
       <aside className="panel summary">
         <Photo image={detail} title={title || "Listing preview"} />
         <div className="panel-body">
@@ -500,13 +505,13 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market, walle
 
 function ReceiptLookup({ initial, onSubmit }: { initial: string; onSubmit: (input: string) => void }) {
   const [value, setValue] = useState(initial);
-  return <form className="panel lookup" onSubmit={(event) => { event.preventDefault(); onSubmit(value); }}>
+  return <ValidatedForm className="panel lookup" submit={() => onSubmit(value)}>
     <label htmlFor="receipt">Reservation link or reference</label>
     <div className="inline-control">
-      <input id="receipt" value={value} onChange={(event) => setValue(event.target.value)} required placeholder="txHash#index" />
+      <input id="receipt" value={value} onChange={(event) => setValue(event.target.value)} {...requiredField("Paste a reservation link or reference.")} placeholder="txHash#index" />
       <button type="submit">Verify</button>
     </div>
-  </form>;
+  </ValidatedForm>;
 }
 
 function ReceiptLoading() {

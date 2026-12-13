@@ -1,6 +1,7 @@
 import { Renewals } from "./Renewals";
 import { publicOfferPath } from "./links";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FormNotice, requiredField, ValidatedForm } from "./FormFeedback";
 import { Check, Info, PackageOpen, Pencil, X } from "lucide-react";
 import { Avatar, CatalogFeedback, type Market } from "./Marketplace";
 import { CopyButton, Empty } from "./Icons";
@@ -138,9 +139,7 @@ function Editor({ context, profile, items, refresh }: {
       upload.current = null;
     }
   }
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!displayName.trim()) return setError("Enter your display name.");
+  function submit() {
     if (ready && !processing && !working && !done) setConfirming(true);
   }
   const visible = showListings ? items.filter(row => row.status === "available" || row.status === "reserved") : [];
@@ -149,7 +148,7 @@ function Editor({ context, profile, items, refresh }: {
     <ProfileHeading title={original ? "Edit your public profile" : "Create your public profile"} />
     {original && <Renewals context={context} profile={original} items={items} disabled={working || confirming} refresh={refresh} />}
     <div className="columns profile-columns">
-      <form className="panel form" onSubmit={submit}>
+      <ValidatedForm className="panel form" submit={submit}>
         <fieldset disabled={working}>
           <div className="profile-photo"><Avatar profile={{...draft, sellerAddress:wallet.address}}/><div>
             <strong>Profile photo</strong><small>Optional · square crop up to 384 px and 40 KiB</small>
@@ -180,10 +179,10 @@ function Editor({ context, profile, items, refresh }: {
               onClick={()=>{ update({photo:undefined, photoRef:undefined}); setPhotoDetails(""); }}>Remove</button>}
             {photoDetails && <small>{photoDetails} · Preview only until you sign.</small>}
           </div></div>
-          <label>Display name<input autoComplete="nickname" maxLength={60} required value={displayName} onChange={e=>update({displayName:e.target.value})}/></label>
+          <label>Display name<input autoComplete="nickname" maxLength={60} {...requiredField("Enter a display name.")} value={displayName} onChange={e=>update({displayName:e.target.value})}/></label>
           <div><label htmlFor="username">Username</label>
             <div className={"handle " + (ready ? "valid" : "")}><span>@</span>
-              <input id="username" required autoCapitalize="none" autoComplete="off" spellCheck={false} aria-describedby="handle-help"
+              <input id="username" {...requiredField("Choose a username.")} autoCapitalize="none" autoComplete="off" spellCheck={false} aria-describedby="handle-help"
                 value={username} maxLength={30} onChange={e=>update({username:e.target.value.trim().replace(/^@/, "").toLowerCase()})} />
               <span role="status">{ready && <Check />}{status}</span>
             </div>
@@ -203,12 +202,12 @@ function Editor({ context, profile, items, refresh }: {
           </Switch>
           <div className="notice"><Info /><span>Linked to <code>{wallet.address.slice(0,14)}…{wallet.address.slice(-5)}</code>.
             Your address and profile will be public. Don’t add phone numbers or your home address.</span></div>
-          {error && <Alert danger>{error}</Alert>}
           <button type="submit" disabled={!ready || processing || !displayName.trim() || done}><Pencil />{working ? "Waiting for wallet…" : action}</button>
         </fieldset>
+        {error && <FormNotice message={error} dismiss={() => setError("")} />}
         {original && <div className="buttons"><a className="text-link" href={"/@" + original.username}>Open storefront</a>
           <CopyButton label="Share profile" share value={location.origin + "/@" + original.username}/></div>}
-      </form>
+      </ValidatedForm>
       <aside className="preview"><h2>How buyers see it</h2>
         <div className="panel">
           <div className="profile-photo"><Avatar profile={{...draft, sellerAddress:wallet.address}}/><div><h3>{displayName || "Your name"}</h3>

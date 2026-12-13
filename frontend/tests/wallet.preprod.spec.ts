@@ -1629,3 +1629,129 @@ test("reconciles a lost renewal response with the exact signed catalog entry", a
   expect(state.renewals).toBe(1);
   expect(await signatureRequests(page)).toBe(3);
 });
+
+async function formPositions(page: Page) {
+  return page.locator("form .visibility, form .payout, form button[type=submit]").evaluateAll(nodes =>
+    nodes.map(node => [node.getBoundingClientRect().top + scrollY, node.getBoundingClientRect().height]));
+}
+
+test("required controls show one accessible floating hint without moving the form", async ({ page }) => {
+  await indexer(page);
+  await injectWallet(page);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/sell");
+  await connect(page);
+  const submit = page.getByRole("button", { name: "Sign and create link" });
+  const title = page.getByLabel("Title", { exact: true });
+  const price = page.getByLabel("Price in tADA");
+  const hint = page.locator(".field-hint");
+  await expect(submit).toBeEnabled();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    const before = await formPositions(page);
+    await submit.click();
+    await expect(title).toBeFocused();
+    await expect(title).toHaveAttribute("aria-invalid", "true");
+    await expect(title).toHaveAccessibleDescription("Enter an item title.");
+    await expect(hint).toHaveCount(1);
+    expect(await title.evaluate((input: HTMLInputElement) => input.validationMessage)).toBe("");
+    expect(await formPositions(page)).toEqual(before);
+    const box = await hint.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    const priceLabel = await page.locator("label[for=price]").boundingBox();
+    expect(box!.y + box!.height).toBeLessThanOrEqual(priceLabel!.y);
+    await page.keyboard.press("Escape");
+    await expect(hint).toHaveCount(0);
+    await expect(title).not.toHaveAttribute("aria-invalid", "true");
+  }
+  await title.fill("Ceramic bowl");
+  await submit.click();
+  await expect(price).toBeFocused();
+  await expect(hint).toContainText("Enter a price");
+  await price.fill("invalid");
+  await expect(hint).toHaveCount(0);
+  await submit.click();
+  await expect(hint).toContainText("decimal");
+  await price.fill("30");
+  await submit.click();
+  await expect(page.getByRole("button", { name: "Choose a photo" })).toBeFocused();
+  await expect(hint).toContainText("Choose a photo");
+  expect(await signatureRequests(page)).toBe(0);
+  await page.goto("/reservation");
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await expect(page.getByLabel("Reservation link or reference")).toBeFocused();
+  await expect(hint).toContainText("Paste a reservation link or reference");
+});
+
+test("wallet progress and rejection float without shifting the listing or its submit button", async ({ page }) => {
+  await indexer(page);
+  await injectWallet(page);
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/sell");
+  await connect(page);
+  await page.getByLabel("Title").fill("Ceramic bowl");
+  await page.getByLabel("Price in tADA").fill("30");
+  await page.getByLabel("Item photo").setInputFiles({ name: "bowl.webp", mimeType: "image/webp", buffer: thumbnail });
+  await expect(page.getByRole("button", { name: "Change item photo" })).toBeEnabled();
+  await page.evaluate(() => {
+    const local = window as unknown as { testSignOffer(): Promise<unknown>; decline(): void };
+    local.testSignOffer = () => new Promise((_, reject) => { local.decline = () => reject({ code: 3 }); });
+  });
+  const submit = page.getByRole("button", { name: "Sign and create link" });
+  const notice = page.locator(".form-notice");
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 820 });
+    const before = await formPositions(page);
+    await submit.click();
+    await expect(notice).toContainText("Signature requested");
+    await expect(submit).toBeDisabled();
+    expect(await formPositions(page)).toEqual(before);
+    await page.waitForFunction(() => typeof (window as unknown as { decline?: unknown }).decline === "function");
+    await page.evaluate(() => {
+      const local = window as unknown as { decline?: () => void };
+      local.decline!();
+      delete local.decline;
+    });
+    await expect(notice).toContainText("rejected the offer signature");
+    await expect(submit).toBeEnabled();
+    expect(await formPositions(page)).toEqual(before);
+    await notice.getByRole("button", { name: "Dismiss message" }).click();
+    await expect(notice).toHaveCount(0);
+    expect(await formPositions(page)).toEqual(before);
+  }
+  expect(await signatureRequests(page)).toBe(3);
+  await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
+});
+
+test("the second public signature preserves the form and permits canceling the upload", async ({ page }) => {
+  const { state } = await listingScenario(page);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/marketplace?seller=*", async route => {
+    await hold;
+    await route.fallback();
+  });
+  await page.getByLabel("Title").fill("Ceramic bowl");
+  await page.getByLabel("Price in tADA").fill("30");
+  await page.getByLabel("Item photo").setInputFiles({ name: "bowl.webp", mimeType: "image/webp", buffer: thumbnail });
+  await expect(page.getByRole("button", { name: "Change item photo" })).toBeEnabled();
+  await page.getByRole("switch").check();
+  const initial = await formPositions(page);
+  await page.getByRole("button", { name: "Sign and publish listing" }).click();
+  const cancel = page.getByRole("button", { name: "Cancel upload" });
+  try {
+    await expect(cancel).toBeVisible();
+    expect(await formPositions(page)).toEqual(initial);
+    await cancel.click();
+    await expect(page.getByRole("dialog", { name: "Marketplace" })).toContainText("Upload canceled");
+    expect(state.uploads).toBe(0);
+    expect(await signatureRequests(page)).toBe(1);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.getByLabel("Signed offer link")).toHaveValue(/#hs1=/);
+  } finally {
+    release();
+  }
+});

@@ -4,7 +4,7 @@
   "installCommand": "",
   "buildCommand": "bash scripts/build-vercel.sh",
   "outputDirectory": "frontend/dist",
-  "functions": { "api/marketplace.mjs": { "includeFiles": "{frontend/server/dist/marketplace.cjs,frontend/dist/index.html,frontend/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2,scripts/node_modules/**}" } },
+  "functions": { "api/marketplace.mjs": { "includeFiles": "{frontend/server/dist/marketplace.cjs,frontend/dist/index.html,scripts/node_modules/**}" } },
   "rewrites": [
     { "source": "/api/cardano/preprod/:resource*", "destination": "/api/preprod" },
     { "source": "/o/:id/card.jpg", "destination": "/api/marketplace?card=:id" },

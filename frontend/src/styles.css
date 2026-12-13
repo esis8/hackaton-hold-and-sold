@@ -733,3 +733,62 @@ dialog::backdrop { background: #0b244080; }
   .renewal-entry > div, .renew-item > div { flex-basis: 135px; }
   .renew-dialog .facts { padding-inline: 10px; font-size: 13px; }
 }
+
+/* Form messages float above the current page or dialog without resizing the form. */
+.field-hint, .form-notice {
+  position: fixed;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid #bad8f6;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px #0b24401f, 0 2px 5px #0b24400a;
+  overflow-wrap: anywhere;
+}
+.field-hint, .form-notice.danger { border-color: #f1c5c5; color: #932424; }
+.form-notice { top: calc(var(--bar-height) + 12px); right: var(--gutter); width: min(380px, calc(100% - 28px)); }
+.form-notice > div { flex: 1; }
+.form-notice .text-link { display: block; margin-top: 4px; }
+.form-notice > .quiet { background: transparent; }
+.form-notice > .quiet:hover { background: #fff0f0; }
+.field-hint > svg, .form-notice > svg { width: 20px; height: 20px; flex: none; }
+.form-notice:not(.danger) > svg { color: var(--blue); }
+.field-hint {
+  width: max-content;
+  max-width: min(330px, calc(100% - 24px));
+  padding: 10px 13px;
+  font-size: 13px;
+  border-radius: 12px;
+  pointer-events: none;
+}
+.field-hint::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--tip) - 6px);
+  top: -6px;
+  width: 11px;
+  height: 11px;
+  background: inherit;
+  border-top: inherit;
+  border-left: inherit;
+  transform: rotate(45deg);
+}
+.field-hint[data-side=above]::before { top: auto; bottom: -6px; transform: rotate(225deg); }
+form :is(input:not([type=checkbox]), select, .choose-image)[aria-invalid=true]:focus {
+  border-color: var(--red); box-shadow: inset 0 0 0 1px var(--red);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .form-notice:not(.danger) > svg { animation: spin 1s linear infinite; }
+  .form-notice, .field-hint { animation: feedback-in .14s ease-out; }
+  @keyframes feedback-in { from { opacity: 0; transform: translateY(-3px); } }
+}
+@media (max-width: 699px) {
+  .form-notice { inset-inline: 14px; margin-inline: auto; }
+}

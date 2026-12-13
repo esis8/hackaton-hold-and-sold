@@ -8,7 +8,6 @@ import { test } from "node:test";
 import * as protocol from "../off-chain/dist/marketplace.js";
 import { encodeOfferFragment, offerPayloadHex } from "../off-chain/dist/offer.js";
 import { offerPreview } from "../frontend/share/preview.mjs";
-import { cardRows } from "../frontend/share/card.mjs";
 import { marketplace } from "../frontend/server/marketplace.mjs";
 import { localStore } from "../frontend/server/marketplaceLocal.mjs";
 import { redisStore } from "../frontend/server/marketplaceRedis.mjs";
@@ -908,7 +907,8 @@ test("public offer metadata and JPEGs require a visible signed listing and escap
     template: async () => '<html><head><meta property="og:title" content="Default"><title>App</title></head><body>App</body></html>' };
   const seller = await actor();
   const fragment = await seller.offer({ title: 'Camera & lens "A" <sale>' });
-  const listing = await seller.command(fragment, 1);
+  const photo = await config.sharp({ create: { width: 128, height: 128, channels: 3, background: "#2060b0" } }).webp({ lossless: true }).toBuffer();
+  const listing = await seller.command(fragment, 1, Date.now(), { mime: "image/webp", bytes: photo });
   const id = listing.data.offerId.slice(0, 32);
   const url = origin + "/o/" + id;
   const open = (card = false, method = "GET", key = id) => offerPreview(new Request(url, { method }), key, card, config);
@@ -920,12 +920,13 @@ test("public offer metadata and JPEGs require a visible signed listing and escap
   assert.equal((await open(true, "GET", unlisted.data.offerId.slice(0, 32))).status, 404);
   assert.equal((await write(config, listing)).status, 201);
   assert.equal((await open(true, "GET", id.slice(1))).status, 404);
+  const lookup = t.mock.method(config, "status");
   const html = await open();
   assert.equal(html.status, 200);
   assert.equal(html.headers.get("cache-control"), "private, no-store");
   const head = await html.text();
   assert.ok(head.includes('property="og:title" content="Camera &amp; lens &quot;A&quot; &lt;sale&gt;"'));
-  assert.ok(head.includes('property="og:image" content="' + url + '/card.jpg"'));
+  assert.ok(head.includes('property="og:image" content="' + url + '/card.jpg?v=2"'));
   assert.doesNotMatch(head, /#hs1=|addr_test|proof|Default|tADA|<sale>/);
   const jpeg = await open(true);
   assert.equal(jpeg.headers.get("content-type"), "image/jpeg");
@@ -934,11 +935,11 @@ test("public offer metadata and JPEGs require a visible signed listing and escap
   assert.deepEqual([info.format, info.width, info.height], ["jpeg", 960, 960]);
   assert.ok(bytes.length < 600_000);
   assert.equal(await (await open(true, "HEAD")).text(), "");
-  const { terms } = await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: policyId });
-  assert.deepEqual(cardRows(terms, "available").map(([, value]) => value), ["30 tADA", "5 tADA", "25 tADA", "15 min"]);
-  for (const status of ["reserved", "sold", "expired", "unknown"]) {
-    assert.doesNotMatch(JSON.stringify(cardRows(terms, status)), /tADA|fee|period/i);
-  }
+  // A uniform square photo must fill the whole JPEG without titles, amounts or a second panel.
+  const { channels } = await config.sharp(bytes).stats();
+  assert.ok(channels.every(channel => channel.max - channel.min <= 3));
+  assert.ok(channels[2].mean > channels[0].mean + 100);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.equal((await write(config, await seller.command({ ...profile, showListings: false }, 2))).status, 201);
   assert.equal((await open()).status, 404);
   assert.equal((await open(true)).status, 404);
