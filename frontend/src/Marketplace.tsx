@@ -176,7 +176,7 @@ const sortOptions = ["Newest first", "Price: low to high", "Price: high to low",
 function Choice({ label, options, value, change }: {
   label: string; options: string[]; value: string; change(value: string): void;
 }) {
-  return <label className="choice" data-custom={value !== options[0]}><span className="sr">{label}</span>
+  return <label className="choice"><span className="sr">{label}</span>
     <select aria-label={label} value={value} onChange={event => change(event.target.value)}>
       {options.map(option => <option key={option}>{option}</option>)}
     </select><ChevronDown /></label>;

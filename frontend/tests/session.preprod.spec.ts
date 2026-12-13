@@ -165,6 +165,21 @@ for (const scenario of ["revoked", "error", "mainnet", "preview", "changed"]) {
   });
 }
 
+test("keeps the listing button labeled and disabled while restoring a wallet", async ({ page }) => {
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await authorize(page);
+  await expect(connected(page)).toBeVisible();
+  await page.goto(origin + "/sell?case=pending");
+  await page.waitForFunction(() => typeof (window as unknown as { approve?: unknown }).approve === "function");
+  const listing = page.getByRole("button", { name: "Connect wallet to list", exact: true });
+  await expect(listing).toBeVisible();
+  await expect(listing).toBeDisabled();
+  await expect(listing.locator(".skeleton")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { approve(): void }).approve());
+  await expect(page.getByRole("button", { name: "Sign and create link" })).toBeVisible();
+  expect(await walletCalls(page)).toEqual({ requests: 1, signatures: 0 });
+});
+
 test("connecting keeps the wallet row stable and never paints a blue background behind the avatar", async ({ page }) => {
   await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
   await wallet(page);

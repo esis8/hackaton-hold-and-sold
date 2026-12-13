@@ -273,7 +273,7 @@ export function Publish({ context, market }: { context: WalletContext; market: M
           Seller fee on sale · {tada(terms.feeLovelace)}<strong>You receive {tada(estimatedPrice - terms.feeLovelace)}</strong>
         </div>}
         {!link && <button type="submit" disabled={Boolean(context.restoring || working || processing || (context.wallet && !terms))}>
-          {context.restoring ? <Skeleton width="10em" /> : context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
+          {context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
         </button>}
         {link && <>
           {!uploaded && presentation && !working && <div className="photo-action">

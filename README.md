@@ -2,6 +2,10 @@
 
 Hold & Sold helps buyers and sellers trade secondhand goods in person on Cardano. A seller signs an offer and shares a link or publishes it in Marketplace. The buyer reserves test ADA (tADA) in a smart contract, inspects the item in person and can release payment before the deadline. Once the deadline passes, the buyer can reclaim the full reserved amount if the reservation is still open. The seller should verify the confirmed payment before handing over the item.
 
+## Team
+
+- [@esis8](https://github.com/esis8) — sole team member.
+
 ## Run the app
 
 Use Bash, Node.js 22.13 or later with npm, Aiken 1.1.24 and `just`. Run the commands from the repository root. The project uses MeshJS and ContractsLibrary (Aiken v0.1.0 and MeshJS SDK v0.2.0). The initial commit was generated with cardano-init 0.6.1.

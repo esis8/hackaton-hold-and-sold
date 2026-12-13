@@ -667,6 +667,25 @@ test("keeps the search controls in place and accepts input while the marketplace
   expect(await positions()).toEqual(before);
 });
 
+test("keeps the search field and filters aligned across focus and long selections", async ({ page }) => {
+  await page.route("**/api/marketplace*", route => route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/");
+  const search = page.getByRole("searchbox");
+  const sort = page.getByRole("combobox", { name: "Sort by" });
+  await expect(search).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = () => page.locator(".market-tools input, .desktop-choices select").evaluateAll(controls =>
+    controls.map(control => control.getBoundingClientRect().toJSON()));
+  const initial = await bounds();
+  await search.focus();
+  await expect(search).toHaveCSS("outline-style", "none");
+  await expect(search).toHaveCSS("border-color", "rgb(0, 107, 209)");
+  expect(await bounds()).toEqual(initial);
+  await sort.selectOption({ label: "Price: high to low" });
+  await expect(sort).toHaveValue("Price: high to low");
+  expect(await bounds()).toEqual(initial);
+});
+
 test("keeps the seller controls still during profile loading and repeated visibility changes", async ({ page }) => {
   await indexer(page);
   const sellerAddress = await injectWallet(page);
