@@ -7,6 +7,7 @@ import { LEGACY_VALIDITY_MS, MAX_CLOCK_DRIFT_MS, PUBLIC_VALIDITY_MS, missingOffe
 const maxRequest = 288 * 1024;
 const maxSnapshot = 2 * 1024 * 1024;
 const isPublicOffer = command => command.action === "publish" || command.action === "renew";
+const linkAction = action => action === "save-link" || action === "sync-links";
 const username = /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/;
 const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const unavailable = "Marketplace is unavailable. You can still share a signed offer link.";
@@ -55,12 +56,15 @@ function validateAddress(protocol, address) {
 async function verify(command, origin, { protocol, settings }) {
   shape(command, ["action", "sellerAddress", "revision", "issuedAtMs", "data", "proof"]);
   const { action, sellerAddress, revision, issuedAtMs, data, proof } = command;
-  requireValue(["create", "edit", "publish", "unlisted", "sold", "expired", "renew"].includes(action) && Number.isSafeInteger(revision) &&
+  requireValue(["create", "edit", "publish", "unlisted", "sold", "expired", "renew", "save-link", "sync-links"].includes(action) && Number.isSafeInteger(revision) &&
     revision >= 0 && Number.isSafeInteger(issuedAtMs) && issuedAtMs > 0 &&
-    (action === "create" || action === "unlisted") === (revision === 0), "Invalid action or profile revision.");
+    (action === "create" || action === "unlisted" || linkAction(action)) === (revision === 0), "Invalid action or profile revision.");
   validateAddress(protocol, sellerAddress);
-  if (action === "expired") {
+  if (action === "expired" || action === "sync-links") {
     shape(data, []);
+  } else if (action === "save-link") {
+    shape(data, ["offerId", "accessHash"]);
+    requireValue([data.offerId, data.accessHash].every(value => typeof value === "string" && digestPattern.test(value)));
   } else if (isPublicOffer(command) || action === "unlisted" || action === "sold") {
     requireValue(action !== "sold" || data?.previousOfferId === undefined);
     shape(data, ["offerId", "accessHash", "photoRef", "previousOfferId", "validFromMs"]);
@@ -98,7 +102,7 @@ async function verifyListing(command, fragment, { protocol, settings }) {
   } else {
     // Stored pre-renewal consents did not include a start time. Keep their signed deadlines.
     const limit = isPublicOffer(command) ? LEGACY_VALIDITY_MS : PUBLIC_VALIDITY_MS;
-    requireValue(terms.expiresAtMs <= issuedAtMs + limit && (command.action === "sold" || terms.expiresAtMs > issuedAtMs),
+    requireValue(terms.expiresAtMs <= issuedAtMs + limit && (command.action === "sold" || command.action === "save-link" || terms.expiresAtMs > issuedAtMs),
       "Check the signed offer deadline.");
   }
   return offer;
@@ -114,6 +118,7 @@ async function parseSnapshot(raw, config) {
   if (typeof raw !== "string" || Buffer.byteLength(raw) > maxSnapshot) throw new Error("Invalid snapshot.");
   const db = JSON.parse(raw);
   if (!Array.isArray(db.profiles) || !Array.isArray(db.listings)) throw new Error("Invalid snapshot.");
+  if (db.savedLinks !== undefined && !Array.isArray(db.savedLinks)) throw new Error("Invalid saved links.");
   const owners = new Set();
   const handles = new Set();
   const ids = new Set();
@@ -246,6 +251,41 @@ async function saveUpload(command, file, fragment, config, reuse = false) {
   catch { throw new Invalid(503, storageError); }
 }
 
+// Private link recovery is independent of storefront visibility, profile revisions and photo uploads.
+async function sellerLinks(db, command, fragment, origin, config) {
+  const { sellerAddress, data } = command;
+  const owned = (db.savedLinks ?? []).filter(row => row.origin === origin && row.command.sellerAddress === sellerAddress);
+  if (command.action === "sync-links") {
+    requireValue(fragment === undefined);
+    const links = [];
+    for (let i = 0; i < owned.length; i += 6) {
+      const batch = await Promise.all(owned.slice(i, i + 6).map(async row => {
+        if (row.command.action !== "save-link") throw new Error("Invalid saved link.");
+        await verify(row.command, origin, config);
+        const value = await readFragment(row.command, config.images);
+        await verifyListing(row.command, value, config);
+        return { fragment: value, savedAtMs: row.command.issuedAtMs };
+      }));
+      links.push(...batch);
+    }
+    return { links };
+  }
+
+  const offer = await verifyListing(command, fragment, config);
+  const previous = owned.find(row => row.command.data.offerId === offer.offerId);
+  if (previous) {
+    requireValue(previous.command.data.accessHash === data.accessHash, "A different link was saved for this offer.", 409);
+    return { saved: true };
+  }
+  requireValue(config.images, storageError, 503);
+  try { await config.images.validate(offer.image.bytes, offer.image.mime, false); }
+  catch { throw new Invalid(400, "The signed thumbnail could not be decoded."); }
+  try { await writePhotos(command, undefined, fragment, config.images, true); }
+  catch { throw new Invalid(503, "Could not save the signed link. Keep a copy and try again."); }
+  (db.savedLinks ??= []).unshift({ command, origin });
+  return { saved: true };
+}
+
 async function apply(db, input, origin, config) {
   requireValue(input && typeof input === "object");
   const { file, fragment, previousFragment, ...command } = input;
@@ -254,6 +294,10 @@ async function apply(db, input, origin, config) {
   requireValue(previousFragment === undefined || data.previousOfferId);
   const now = Date.now();
   requireValue(issuedAtMs <= now + 10_000 && now - issuedAtMs < 300_000, "This request expired. Review it again.", 409);
+  if (linkAction(action)) {
+    requireValue(file === undefined && previousFragment === undefined);
+    return sellerLinks(db, command, fragment, origin, config);
+  }
   const owner = db.profiles.find(row => row.command.sellerAddress === sellerAddress);
   if (action !== "unlisted") {
     requireValue(revision === (owner?.revision ?? 0), "The profile changed. Refresh it before signing again.", 409);
@@ -404,7 +448,7 @@ export async function marketplace(request, config) {
     if (image) return await authorizeRead(db, command, config.images);
     if (writing) {
       const result = await apply(db, command, origin, config);
-      if (command.action === "expired") return reply(result);
+      if (command.action === "expired" || command.action === "sync-links") return reply(result);
       const next = JSON.stringify(db);
       requireValue(Buffer.byteLength(next) <= maxSnapshot, "Marketplace storage is full. Keep your offer link.", 507);
       requireValue(await config.store.commit(raw, next), "Marketplace changed. Refresh before trying again.", 409);

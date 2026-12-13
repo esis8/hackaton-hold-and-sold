@@ -3,7 +3,7 @@ import { OfferLoading, OfferPage } from "./OfferPage";
 import type { Market } from "./Marketplace";
 import { Photo } from "./Photos";
 import { ListingWindow, periodLabel, publicDays, useListingWindow } from "./ListingWindow";
-import { findPublicListing, listingExpiry, publishListing, saveUnlistedPhoto } from "./marketplaceClient";
+import { findPublicListing, listingExpiry, publishListing, saveUnlistedLink, saveUnlistedPhoto } from "./marketplaceClient";
 import { Badge } from "./Icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormNotice, requiredField, ValidatedForm, type Warn } from "./FormFeedback";
@@ -13,7 +13,7 @@ import {
 } from "hold-and-sold-off-chain";
 import { ShowInSold } from "./ShowInSold";
 import { RelistItem, type RelistDraft } from "./Relist";
-import { rememberListing, rememberPublicItem, rememberSigningTime } from "./listingPreview";
+import { keepUnlisted, rememberListing, rememberPublicItem, rememberSigningTime } from "./listingPreview";
 import { listingsPath, OfferShare } from "./OfferShare";
 import { readReservationLayout, useReservationLayout } from "./reservationLayout";
 import { WalletReservations } from "./WalletReservations";
@@ -69,7 +69,8 @@ export function Publish({ context, market, relist, template }: {
   const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
-  const [sharing, setSharing] = useState<"published" | "signed">();
+  const [saveError, setSaveError] = useState("");
+  const [sharing, setSharing] = useState<"ready" | "signed">();
   const showResult = Boolean(link) && uploading !== "publish";
   const windowLength = useListingWindow(publicOffer);
   const [signed, setSigned] = useState<SignedOffer>();
@@ -95,6 +96,7 @@ export function Publish({ context, market, relist, template }: {
   useEffect(() => { void refreshTerms(); }, [refreshTerms]);
   useEffect(() => {
     setLink("");
+    setSaveError("");
     setSharing(undefined);
     setConsent("");
     setUploaded(false);
@@ -105,12 +107,41 @@ export function Publish({ context, market, relist, template }: {
   }, [context.wallet, context.setPublishing]);
 
   function editDraft() {
+    setSaveError("");
     setReviewing(false);
     setSharing(undefined);
     if (link) setConsent("");
     setLink("");
     setUploaded(false);
     setError("");
+  }
+
+  async function saveLink(wallet: ConnectedWallet, fragment: string, offer: SignedOffer, signedAtMs?: number) {
+    if (upload.current || relist?.signal.aborted) return;
+    const request = new AbortController();
+    upload.current = request;
+    const signal = relist ? AbortSignal.any([request.signal, relist.signal]) : request.signal;
+    const local = keepUnlisted(wallet, offer, fragment, signedAtMs);
+    setSaveError("");
+    setUploading("publish");
+    setWorking("Sign again to save this Unlisted link for your other devices.");
+    context.setPublishing(true);
+    try {
+      if (!active.current && !wallet.api.cip142) await checkWalletFunds(wallet, context.selectedPreprod);
+      await saveUnlistedLink(wallet, fragment, signal);
+      signal.throwIfAborted();
+      keepUnlisted(wallet, offer, fragment, signedAtMs, true);
+    } catch (failure) {
+      if (relist?.signal.aborted || context.walletError(failure)) return;
+      setSaveError("Saving across devices wasn’t confirmed. " +
+        (local ? "The link is saved in this browser." : "Copy the link before leaving this page."));
+    } finally {
+      upload.current = null;
+      if (!relist?.signal.aborted) context.setPublishing(false);
+      setUploading(undefined);
+      setWorking("");
+    }
+    setSharing("ready");
   }
 
   async function sendPhoto(wallet: ConnectedWallet, fragment: string, offer: SignedOffer) {
@@ -129,7 +160,7 @@ export function Publish({ context, market, relist, template }: {
       request.signal.throwIfAborted();
       if (publicOffer) rememberPublicItem(wallet, offer.offerId);
       setUploaded(true);
-      setSharing("published");
+      setSharing("ready");
     } catch (failure) {
       if (relist?.signal.aborted || context.walletError(failure)) return;
       const status = publicOffer ? "Public listing not confirmed." : "Photo upload not confirmed.";
@@ -214,6 +245,7 @@ export function Publish({ context, market, relist, template }: {
       rememberListing(signed, wallet, fragment);
       rememberSigningTime(wallet, signed.offerId, createdAt);
       if (publicOffer) await sendPhoto(wallet, fragment, signed);
+      else await saveLink(wallet, fragment, signed, createdAt);
     } catch (failure) {
       if (relist?.signal.aborted || context.walletError(failure)) return;
       setError(humanError(failure, "Could not publish the listing. Check the photo, wallet and provider, then try again."));
@@ -310,7 +342,7 @@ export function Publish({ context, market, relist, template }: {
           </div>
           <SwitchHint checked={publicOffer}
             on={"Public for " + publicDays + " days. Sign again to publish your photo, title, seller address, price and terms. Renew expired listings from your profile."}
-            off="Anyone can forward this link. It stays out of Marketplace. Sign separately to upload the optimized photo." />
+            off="Anyone can forward this link. Sign twice to create it and save it privately across devices. Uploading a larger photo is optional." />
         </>}
         <ListingWindow value={windowLength} disabled={Boolean(working || reviewing || link)}
           signedExpiry={showResult ? signed?.terms.expiresAtMs : undefined} />
@@ -319,7 +351,9 @@ export function Publish({ context, market, relist, template }: {
             context.wallet?.address ?? "Connect a wallet to see your payment address."}</code>
         </div>
         {working ? <FormNotice message={working} pending>
-          {uploading && <button type="button" className="text-link" onClick={() => upload.current?.abort()}>Cancel upload</button>}
+          {uploading && <button type="button" className="text-link" onClick={() => upload.current?.abort()}>
+            {uploading === "publish" && !publicOffer ? "Cancel save" : "Cancel upload"}
+          </button>}
         </FormNotice> : error ? <FormNotice message={error} dismiss={() => setError("")} /> :
           termsError && <FormNotice message={termsError}>
             <button type="button" className="text-link" onClick={() => void refreshTerms()}>Check fee</button>
@@ -339,6 +373,12 @@ export function Publish({ context, market, relist, template }: {
           {relist && !reviewing ? "Review new offer" : context.wallet ? (publicOffer ? "Sign and publish listing" : "Sign and create link") : "Connect wallet to list"}
         </button>}
         {showResult && <>
+          {saveError && signed && !publicOffer && <div className="photo-action">
+            <p>{saveError}</p>
+            <button className="secondary" type="button" disabled={!!working} onClick={() => {
+              if (context.wallet) void saveLink(context.wallet, new URL(link).hash, signed);
+            }}>Retry saving link</button>
+          </div>}
           {!uploaded && (presentation || relist?.photo || publicOffer) && <div className="photo-action">
             <p>{publicOffer ? "Check your storefront before retrying publication." : "The link already works with its thumbnail. Add the optimized photo without listing it in search."}</p>
             <button className="secondary" type="button" disabled={processing || Boolean(working)} onClick={()=>{
@@ -373,9 +413,9 @@ export function Publish({ context, market, relist, template }: {
       </aside>
     </div>
     {sharing && showResult && signed && signed.terms.sellerAddress === context.wallet?.address &&
-      <OfferShare dismiss={() => setSharing(undefined)} fresh={sharing === "published"} item={{
+      <OfferShare dismiss={() => setSharing(undefined)} fresh={sharing === "ready"} saveError={saveError} item={{
         offer: signed, fragment: new URL(link).hash, storefront: publicLink ? profile?.username : undefined,
-        status: sharing === "published" ? "available" : "unknown",
+        status: sharing === "ready" ? "available" : "unknown",
       }} />}
   </>;
 }
@@ -435,6 +475,9 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market, walle
     const seller = ownsAddress(wallet, offer.terms.sellerAddress);
     if (status !== "reserved" && status !== "sold") {
       if (seller || (status === "available" && review)) rememberListing(offer, wallet, fragment);
+      if (seller && location.hash === fragment && !findPublicListing(market.snapshot, offer)) {
+        keepUnlisted(wallet, offer, fragment);
+      }
       return;
     }
     const request = new AbortController();
@@ -454,6 +497,9 @@ export function OfferView({ reserve, disabled, wallet, openWallet, market, walle
       if (signal.aborted) return;
       setParticipant({ wallet: account, offer: item, role: seller ? "seller" : "buyer" });
       rememberListing(item, account, fragment);
+      if (seller && location.hash === fragment && !findPublicListing(market.snapshot, item)) {
+        keepUnlisted(account, item, fragment);
+      }
     }
     void verifyParticipant(wallet, offer).catch(failure => {
       if (!signal.aborted) walletError(failure);

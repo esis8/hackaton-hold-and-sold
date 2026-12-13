@@ -1,11 +1,32 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ExternalLink, LoaderCircle, LogOut, UserRound, X } from "lucide-react";
+import { Check, ExternalLink, LoaderCircle, LogOut, TriangleAlert, UserRound, X } from "lucide-react";
 import { CopyButton } from "./Icons";
 import { checkWalletFunds } from "./preprod";
 import { tada } from "./links";
 import { humanError } from "./status";
-import { Alert, Modal, type WalletContext } from "./ui";
+import { Alert, Modal, type Notice, type WalletContext } from "./ui";
 import { checkIdentity, connect, extensions, getPayer, type ConnectedWallet } from "./wallet";
+
+export function WalletFeedback({ notice, action, disabled, reconnect, dismiss }: {
+  notice: Notice; action: string; disabled: boolean; reconnect(): void; dismiss(): void;
+}) {
+  useEffect(() => {
+    function escape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open]")) dismiss();
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [dismiss]);
+  return <section className="wallet-feedback" aria-label="Wallet connection" data-warning={!!notice.danger}>
+    <span aria-hidden="true">{notice.danger ? <TriangleAlert /> : <Check />}</span>
+    <div role={notice.danger ? "alert" : "status"} aria-atomic="true">
+      <strong>{notice.title}</strong>
+      <p>{notice.message}</p>
+    </div>
+    <button type="button" className="secondary" disabled={disabled} onClick={reconnect}>{action}</button>
+    <button type="button" className="quiet" aria-label="Close" onClick={dismiss}><X /></button>
+  </section>;
+}
 
 function Balance({ wallet, selected }: { wallet: ConnectedWallet; selected: boolean }) {
   const [value, setValue] = useState("Checking…");

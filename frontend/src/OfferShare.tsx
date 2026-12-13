@@ -14,6 +14,7 @@ export type SellerItem = {
   fragment: string;
   status: OfferStatus;
   storefront?: string;
+  synced?: boolean;
   previouslyPublic?: boolean;
   publishedAtMs?: number;
   signedAtMs?: number;
@@ -100,12 +101,12 @@ function ShareOptions({ title, url, copy }: { title: string; url: string; copy: 
       <a href={"mailto:?subject=" + subject + "&body=" + link}><span><Mail /></span>Email</a>
       <button type="button" onClick={more}><span><Share /></span>More…</button>
     </div>
-    {fallback && <small role="status">Device sharing is unavailable. {copy.message}</small>}
+    {fallback && copy.message && <small role="status">Device sharing is unavailable. {copy.message}</small>}
   </div>;
 }
 
-export function OfferShare({ item, fresh = false, dismiss }: {
-  item: SellerItem; fresh?: boolean; dismiss(): void;
+export function OfferShare({ item, fresh = false, dismiss, saveError }: {
+  item: SellerItem; fresh?: boolean; dismiss(): void; saveError?: string;
 }) {
   const heading = useId();
   const { offer, storefront, previouslyPublic } = item;
@@ -160,6 +161,7 @@ export function OfferShare({ item, fresh = false, dismiss }: {
             (copy.copied ? "Paste it in any chat. " : "") + "Anyone with the link can see the item and its terms."}</span>
         </small>
       </div>
+      {saveError && <p role="alert" className="alert danger">{saveError} Close this panel to retry.</p>}
       <ShareOptions url={url} title={title} copy={copy} />
       <div className="offer-advice"><Info /><p>
         {status === "available" && <><strong>Not reserved yet.</strong> You’ll see it in Purchases &amp; sales when a buyer locks the price. </>}

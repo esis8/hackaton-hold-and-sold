@@ -46,7 +46,7 @@ async function authorize(page: Page, query = "", id: "test" | "lace" = "test") {
   await page.getByRole("dialog").getByRole("button", { name: "Session wallet" }).click();
 }
 
-const notice = (page: Page) => page.getByRole("dialog", { name: "Wallet connection" });
+const notice = (page: Page) => page.getByRole("region", { name: "Wallet connection" });
 
 async function closeNotice(page: Page) {
   await notice(page).getByRole("button", { name: "Close" }).click();
@@ -69,7 +69,8 @@ test("shows the profile fallback and the last five address characters above the 
   expect(address).toMatch(/^addr_test1[a-z0-9]+$/);
   expect(label).toBe("test..." + address.slice(-5));
   await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(notice(page).getByRole("status")).toHaveText("Wallet disconnected.");
+  await expect(notice(page).getByRole("status")).toContainText("Wallet disconnected");
+  await expect(notice(page).getByRole("button", { name: "Connect again" })).toBeVisible();
   await closeNotice(page);
   await page.mouse.move(0, 0);
   await expect(disconnected(page)).toHaveCSS("background-color", "rgb(0, 107, 209)");
@@ -97,7 +98,7 @@ test("restores a verified wallet on reload, navigation and another tab, and disc
   await isolated.close();
   await connected(tab).click();
   await tab.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await expect(notice(page)).toContainText("Wallet disconnected in another tab.");
+  await expect(notice(page)).toContainText("Another tab ended this session.");
   await closeNotice(page);
   await closeNotice(tab);
   await expect(tab).toHaveURL(origin + "/");
@@ -271,10 +272,10 @@ test("a session warning preserves the viewport, dismisses with Escape and never 
     cardano.test.isEnabled = async () => { throw { code: -4 }; };
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(notice(page).getByRole("alert")).toHaveText("Your wallet account changed or disconnected. Reconnect your wallet.");
-  await expect(page.locator("dialog[open]")).toHaveCount(1);
+  await expect(notice(page).getByRole("alert")).toContainText("Your wallet account changed or disconnected. Reconnect your wallet.");
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
   await expect(page.locator("main > .alert")).toHaveCount(0);
-  await expect(notice(page).getByRole("button", { name: "Close" })).toBeFocused();
+  await expect(search).toBeFocused();
   expect(await position()).toEqual(before);
   await page.keyboard.press("Escape");
   await expect(notice(page)).toHaveCount(0);

@@ -1,5 +1,5 @@
 import { Clock3, FlaskConical, ListFilter, Plus, Store, Wallet } from "lucide-react";
-import { WalletDialog } from "./WalletDialog";
+import { WalletDialog, WalletFeedback } from "./WalletDialog";
 import { Avatar, Marketplace, useMarket } from "./Marketplace";
 import { PhotoScope } from "./Photos";
 import { Profile } from "./Profile";
@@ -27,7 +27,7 @@ export function App() {
   useEffect(() => {
     const changed = () => {
       setQuote(undefined);
-      setNotice(current => current?.reconnect ? current : undefined);
+      setNotice(current => current?.walletAction ? current : undefined);
       setLinkVersion(version => version + 1);
     };
     window.addEventListener("hashchange", changed);
@@ -37,10 +37,11 @@ export function App() {
   const [publishing, setPublishing] = useState(false);
   const [walletMenu, setWalletMenu] = useState(false);
   const [selectedPreprod, setSelectedPreprod] = useState(false);
-  const [notice, setNotice] = useState<Notice & { reconnect?: boolean }>();
-  const warnWallet = useCallback((message: string) => {
+  const [notice, setNotice] = useState<Notice & { walletAction?: "Connect again" | "Reconnect" }>();
+  const dismissNotice = useCallback(() => setNotice(undefined), []);
+  const warnWallet = useCallback((message: string, title = "Wallet connection") => {
     setWalletMenu(false);
-    setNotice({ title: "Wallet connection", message, danger: true, reconnect: true });
+    setNotice({ title, message, danger: true, walletAction: "Reconnect" });
   }, []);
   const transactionError = (message: string) => setNotice({ title: "Transaction issue", message, danger: true });
   const [actions, setActions] = useState(() => extensions());
@@ -81,7 +82,8 @@ export function App() {
       setQuote(undefined);
       setSelectedPreprod(false);
       setRestoring(false);
-      warnWallet("Wallet disconnected in another tab.");
+      setWalletMenu(false);
+      setNotice({ title: "Wallet disconnected", message: "Another tab ended this session. You’re browsing as a guest.", walletAction: "Connect again" });
     });
     void previousWallet().then(async (previous) => {
       if (!previous || signal.aborted) return;
@@ -109,11 +111,12 @@ export function App() {
       setWallet(undefined);
       setQuote(undefined);
       setSelectedPreprod(false);
-      warnWallet(humanError(event, "Check your wallet connection."));
+      const title = event instanceof WalletChanged && wallet ? wallet.name + " disconnected" : "Wallet connection";
+      warnWallet(humanError(event, "Check your wallet connection."), title);
       return true;
     }
     return false;
-  }, [warnWallet]);
+  }, [warnWallet, wallet]);
   const openWallet = () => {
     if (restoring) return;
     setNotice(undefined);
@@ -384,10 +387,10 @@ export function App() {
         </div>
       </aside>}
 
-      {notice && <NoticeDialog notice={notice} dismiss={() => setNotice(undefined)}>
-        {notice.reconnect && <button type="button" disabled={Boolean(stage || publishing || restoring)}
-          onClick={openWallet}>Reconnect wallet</button>}
-      </NoticeDialog>}
+      {notice && (notice.walletAction ?
+        <WalletFeedback notice={notice} action={notice.walletAction} dismiss={dismissNotice}
+          disabled={Boolean(stage || publishing || restoring)} reconnect={openWallet} /> :
+        <NoticeDialog notice={notice} dismiss={dismissNotice} />)}
 
       {walletMenu && <WalletDialog actions={actions} wallet={wallet} selectedPreprod={selectedPreprod} walletError={walletError} close={() => setWalletMenu(false)}
         disconnect={() => {
@@ -399,7 +402,10 @@ export function App() {
           setQuote(undefined);
           setSelectedPreprod(false);
           setWalletMenu(false);
-          setNotice({ title: "Wallet connection", message: "Wallet disconnected." });
+          setNotice({
+            title: "Wallet disconnected", walletAction: "Connect again",
+            message: "You’re browsing as a guest. Your listings and funds aren’t affected.",
+          });
         }}
         choose={(connected) => {
           rememberWallet(connected);

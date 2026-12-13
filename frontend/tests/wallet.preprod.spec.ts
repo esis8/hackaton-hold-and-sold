@@ -48,8 +48,8 @@ type WalletOptions = {
   submit?: (tx: string) => void;
 };
 
-async function injectWallet(page: Page, options: WalletOptions = {}) {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+async function injectWallet(page: Page, options: WalletOptions = {}, keys = generateKeyPairSync("ed25519")) {
+  const { publicKey, privateKey } = keys;
   const keyBytes = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
   const hash = Buffer.from(blake2b(keyBytes, { dkLen: 28 })).toString("hex");
   const addressHex = "60" + hash;
@@ -149,6 +149,13 @@ async function completeDraft(page: Page) {
   await page.getByRole("button", { name: "Sign and create link" }).click();
 }
 
+async function closeUnlisted(page: Page) {
+  const ready = page.getByRole("dialog", { name: "Your offer link is ready" });
+  await expect(ready).toContainText("Unlisted");
+  await expect(ready.getByLabel("Offer link")).toHaveValue(/\/offer#hs1=/);
+  await ready.getByRole("button", { name: "Close", exact: true }).click();
+}
+
 async function changeAccount(page: Page) {
   await page.evaluate(() => {
     (window as unknown as { changeAccount: boolean }).changeAccount = true;
@@ -185,10 +192,10 @@ test("connects and detects account changes before Settings is configured", async
   await expect(result).toContainText("50 tADA");
   await page.getByRole("button", { name: "Close" }).click();
   await changeAccount(page);
-  const notice = page.getByRole("dialog", { name: "Wallet connection" });
+  const notice = page.getByRole("region", { name: "Wallet connection" });
   await expect(notice.getByRole("alert")).toContainText(/address changed/i);
   await expect(page.getByText(address, { exact: true })).toHaveCount(0);
-  await notice.getByRole("button", { name: "Reconnect wallet" }).click();
+  await notice.getByRole("button", { name: "Reconnect" }).click();
   await expect(notice).toHaveCount(0);
   await page.getByRole("dialog").getByRole("button", { name: "Test CIP-30 wallet" }).click();
   await expect(page.getByRole("checkbox", { name: /I selected Preprod/ })).not.toBeChecked();
@@ -209,6 +216,7 @@ test("verifies a signature offline and shows the terms only after checking avail
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
   const reader = await browser.newContext();
   await reader.route("**/api/cardano/preprod/**", (route) => route.abort());
@@ -233,7 +241,7 @@ test("verifies a signature offline and shows the terms only after checking avail
   await expect(offer.getByText("28 tADA", { exact: true })).toBeVisible();
   await offer.getByRole("banner").getByRole("button", { name: /^Connected wallet test/ }).click();
   await offer.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await offer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+  await offer.getByRole("region", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
   await expect(offer).toHaveURL(new URL("/", link).href);
   await expect(offer.getByRole("heading", { name: "Marketplace", exact: true })).toBeVisible();
   await expect(offer.getByText(address, { exact: true })).toHaveCount(0);
@@ -251,10 +259,12 @@ test("shows signed offers to guests and relates only published items to a seller
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const input = page.getByLabel("Signed offer link");
   const link = await input.inputValue();
   await page.getByLabel("Title").fill("Second item");
   await page.getByRole("button", { name: "Sign and create link" }).click();
+  await closeUnlisted(page);
   const second = await input.inputValue();
   const guest = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
@@ -313,6 +323,7 @@ test("carries the active 5 tADA fee from the listing preview into the signed off
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
   const reader = await browser.newContext();
   try {
@@ -338,6 +349,7 @@ test("asks the buyer for a new offer if the signed fee changed", async ({ page }
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
   await page.route("**/addresses/" + settingsAddress + "/utxos/**", (route) => route.fulfill({ json: [{
     address: settingsAddress, tx_hash: "31".repeat(32), output_index: 0,
@@ -393,7 +405,7 @@ test("detects an account change before signing", async ({ page }) => {
   await expect(page.getByText("Payment address", { exact: true })).toBeVisible();
   await page.evaluate(() => { (window as unknown as { changeAccount: boolean }).changeAccount = true; });
   await completeDraft(page);
-  await expect(page.getByRole("dialog", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
+  await expect(page.getByRole("region", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
   await page.keyboard.press("Escape");
   await expect(page.getByText(/address changed/i)).toHaveCount(0);
   await expect(page.getByLabel("Signed offer link")).toHaveCount(0);
@@ -409,7 +421,7 @@ test("checks the account again after the last provider call and before signData"
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
-  await expect(page.getByRole("dialog", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
+  await expect(page.getByRole("region", { name: "Wallet connection" }).getByRole("alert")).toContainText(/changed/i);
   await page.keyboard.press("Escape");
   await expect(page.getByText(/address changed/i)).toHaveCount(0);
   expect(await signatureRequests(page)).toBe(0);
@@ -444,6 +456,7 @@ test("checks a wallet UTxO against the Preprod indexer without CIP-142", async (
   await connect(page);
   await page.getByRole("checkbox", { name: /I selected Preprod/ }).check();
   await completeDraft(page);
+  await closeUnlisted(page);
   await expect(page.getByLabel("Signed offer link")).toBeVisible();
 });
 
@@ -526,6 +539,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
 
   const profile = await browser.newContext();
@@ -598,7 +612,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await expect(buyer.getByText("Submission status unknown", { exact: true })).toBeVisible();
     await buyer.getByRole("banner").getByRole("button", { name: /^Connected wallet test/ }).click();
     await buyer.getByRole("button", { name: "Disconnect", exact: true }).click();
-    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+    await buyer.getByRole("region", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await expect(buyer.getByRole("region", { name: "Pending transaction" })).toHaveCount(0);
     await expect(buyer.getByText(resolveTxHash(submissions[0]), { exact: true })).toHaveCount(0);
     await expect(buyer.getByText(/previous submission is being checked/i)).toBeVisible();
@@ -628,7 +642,7 @@ test("builds and signs a reservation and reconciles an uncertain submission afte
     await purchases.getByRole("button", { name: "View receipt" }).click();
     await expect(buyer.getByLabel("Verified receipt link")).toHaveValue(receipt);
     await changeAccount(buyer);
-    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+    await buyer.getByRole("region", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await expect(buyer.getByRole("heading", { name: "Reserved" })).toBeVisible();
     expect(await buyer.evaluate(() => Object.keys(sessionStorage).filter(key => key.endsWith("-layout")))).toEqual([]);
     await connect(buyer);
@@ -800,6 +814,7 @@ test("requires explicit publication consent and retains an unlisted link if list
   const consent = page.getByRole("switch");
   await expect(consent).not.toBeChecked();
   await completeDraft(page);
+  await closeUnlisted(page);
   const field = page.getByLabel("Signed offer link");
   await expect(field).toHaveValue(/\/offer#hs1=/);
   expect(requests).toBe(0);
@@ -823,6 +838,7 @@ test("optimizes an unlisted photo locally and asks separately before upload", as
   const uploads: { action: string; file: { mime: string; data: string }; fragment: string }[] = [];
   await page.route("**/api/marketplace*", route => {
     if (route.request().method() === "POST") {
+      if (route.request().postDataJSON().action === "save-link") return route.fulfill({ json: { saved: true } });
       uploads.push(route.request().postDataJSON());
       return route.fulfill({ status: 503, json: { message: "Photo storage unavailable." } });
     }
@@ -848,10 +864,11 @@ test("optimizes an unlisted photo locally and asks separately before upload", as
   await expect(page.getByText(/1280 × 640 px.*Local preview/)).toBeVisible();
   expect(uploads).toHaveLength(0);
   await page.getByRole("button", { name: "Sign and create link" }).click();
+  await closeUnlisted(page);
   const link = page.getByLabel("Signed offer link");
   const value = await link.inputValue();
   expect(uploads).toHaveLength(0);
-  expect(await signatureRequests(page)).toBe(1);
+  expect(await signatureRequests(page)).toBe(2);
   await page.getByRole("button", { name: "Sign and upload photo" }).click();
   const notice = page.getByRole("dialog", { name: "Unlisted offer" });
   await expect(notice.getByRole("alert")).toContainText("Photo upload not confirmed");
@@ -863,7 +880,7 @@ test("optimizes an unlisted photo locally and asks separately before upload", as
   expect(uploads[0].file.data).not.toBe(source);
   expect(Buffer.from(uploads[0].file.data, "base64").length).toBeLessThanOrEqual(200 * 1024);
   await expect(link).toHaveValue(value);
-  expect(await signatureRequests(page)).toBe(2);
+  expect(await signatureRequests(page)).toBe(3);
 });
 
 test("profile publication and edits open one dismissible notice linked to the saved profile", async ({ page }) => {
@@ -941,6 +958,7 @@ test("relist a historical refund with only its price and keep the new link on re
   expect(await signatureRequests(page)).toBe(0);
   const sign = dialog.getByRole("button", { name: "Sign and create link" });
   await sign.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await closeUnlisted(page);
   const link = dialog.getByLabel("Signed offer link");
   await expect(link).toHaveValue(/\/offer#hs1=/);
   const value = await link.inputValue();
@@ -1033,6 +1051,7 @@ test("relist a signed item only after expiry and retry publishing the same new o
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const old = new URL(await page.getByLabel("Signed offer link").inputValue()).hash;
   writingOldOffer = false;
   const original = await verifySignedOffer(old, { network: "preprod", settingsPolicyId: policyId });
@@ -1082,6 +1101,7 @@ test("reserved and sold offers show only authorized details and never invite a s
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
   const fragment = new URL(link).hash;
   const original = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: policyId });
@@ -1142,7 +1162,7 @@ test("reserved and sold offers show only authorized details and never invite a s
     await changeAccount(buyer);
     await expect(protectedDetails).toHaveCount(0);
     await expect(buyer.locator(".offer-info")).not.toContainText(/tADA|addr_test|Seller fee/);
-    await buyer.getByRole("dialog", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
+    await buyer.getByRole("region", { name: "Wallet connection" }).getByRole("button", { name: "Close" }).click();
     await connect(buyer);
     await expect(badge).toHaveText("Sold");
     await expect(protectedDetails).toHaveCount(0);
@@ -1164,11 +1184,13 @@ test("hides expired listings and resolves public links to the exact signed repla
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const input = page.getByLabel("Signed offer link");
   const first = new URL(await input.inputValue()).hash;
   await page.getByLabel("Title").fill("Film camera");
   await page.getByLabel("Reservation period").selectOption("5");
   await page.getByRole("button", { name: "Sign and create link" }).click();
+  await closeUnlisted(page);
   const second = new URL(await input.inputValue()).hash;
   const latest = await verifySignedOffer(second, { network: "preprod", settingsPolicyId: policyId });
   const path = "/o/" + latest.offerId.slice(0, 32);
@@ -1237,10 +1259,12 @@ test("only a paid seller can review the matching signed link and consent to show
   await page.goto("/sell");
   await connect(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const input = page.getByLabel("Signed offer link");
   const original = await input.inputValue();
   await page.getByLabel("Reservation period").selectOption("5");
   await page.getByRole("button", { name: "Sign and create link" }).click();
+  await closeUnlisted(page);
   const replacement = await input.inputValue();
   const offer = await verifySignedOffer(new URL(replacement).hash, { network: "preprod", settingsPolicyId: policyId });
   const ledger = await reservationLedger(page, sellerAddress, secondParty, offer.offerId, 30_000_000);
@@ -1262,6 +1286,7 @@ test("only a paid seller can review the matching signed link and consent to show
   expect(await signatureRequests(page)).toBe(0);
   await page.evaluate(() => {
     for (const key of Object.keys(sessionStorage)) if (key.includes("/seller-link/")) sessionStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (key.includes("/unlisted-v1/")) localStorage.removeItem(key);
   });
   await page.setViewportSize({ width: 320, height: 700 });
   await page.reload();
@@ -1400,6 +1425,7 @@ test("keeps listing validity separate from the signed 5 or 15 minute reservation
   const read = async () => verifySignedOffer(new URL(await page.getByLabel("Signed offer link").inputValue()).hash,
     { network: "preprod", settingsPolicyId: policyId });
   await completeDraft(page);
+  await closeUnlisted(page);
   expect((await read()).terms).toMatchObject({ reserveDurationMs: 900_000, expiresAtMs: startTime + 3_600_000 });
   await period.selectOption("5");
   await unit.selectOption("Minutes");
@@ -1420,6 +1446,7 @@ test("keeps listing validity separate from the signed 5 or 15 minute reservation
   await expect(unit).toHaveValue("Minutes");
   await expect(period).toHaveValue("5");
   await create.click();
+  await closeUnlisted(page);
   expect((await read()).terms).toMatchObject({ reserveDurationMs: 300_000, expiresAtMs: startTime + 37 * 60_000 });
   await expect(page.locator("#offer-expiry time")).toHaveAttribute("datetime", new Date(startTime + 37 * 60_000).toISOString());
   expect(state.uploads).toBe(0);
@@ -1595,6 +1622,7 @@ test("the full reservation period starts at construction even just before link e
       await period.selectOption(String(minutes));
       if (minutes === 5) await completeDraft(page);
       else await page.getByRole("button", { name: "Sign and create link" }).click();
+      await closeUnlisted(page);
       const url = await page.getByLabel("Signed offer link").inputValue();
       const { terms } = await verifySignedOffer(new URL(url).hash, { network: "preprod", settingsPolicyId: policyId });
       expect(terms.expiresAtMs).toBe(buildTime + 30_000);
@@ -1885,6 +1913,7 @@ test("published offers share the exact public URL and stay discoverable after re
 test("my listings verifies saved Unlisted links and preserves the signed fragment without public consent", async ({ page }) => {
   const { state } = await listingScenario(page);
   await completeDraft(page);
+  await closeUnlisted(page);
   const link = await page.getByLabel("Signed offer link").inputValue();
   await page.route("**/api/cardano/preprod/addresses/*/transactions?*", route => route.fulfill({ json: [] }));
   await page.route("**/api/cardano/preprod/addresses/*/utxos?*", route => route.fulfill({ json: [] }));
@@ -1908,6 +1937,9 @@ test("my listings verifies saved Unlisted links and preserves the signed fragmen
   await page.evaluate(() => {
     for (const key of Object.keys(sessionStorage)) {
       if (sessionStorage.getItem(key)?.startsWith("#hs1=")) sessionStorage.setItem(key, "#hs1=invalid");
+    }
+    for (const key of Object.keys(localStorage)) {
+      if (key.includes("/unlisted-v1/")) localStorage.setItem(key, JSON.stringify({ fragment: "#hs1=invalid" }));
     }
   });
   await page.reload();
@@ -1935,4 +1967,141 @@ test("my listings filters seller offers by status and never treats a sale as a f
   await expect(card.getByRole("button", { name: "Sign a new link" })).toHaveCount(0);
   expect(state.uploads).toBe(1);
   expect(await signatureRequests(page)).toBe(0);
+});
+
+function privateLinks() {
+  const saved = new Map<string, { fragment: string; savedAtMs: number }>();
+  const actions: string[] = [];
+  const clock = { now: startTime };
+  async function prepare(page: Page, keys: ReturnType<typeof testKeys>, options: WalletOptions = {}) {
+    await indexer(page);
+    const address = await injectWallet(page, options, keys);
+    await page.clock.setFixedTime(clock.now);
+    await page.route("**/api/cardano/preprod/blocks/latest", route =>
+      route.fulfill({ json: { time: Math.floor(clock.now / 1000) } }));
+    await page.route("**/api/cardano/preprod/addresses/*/transactions?*", route => route.fulfill({ json: [] }));
+    await page.route("**/api/cardano/preprod/addresses/*/utxos?*", route => route.request().url().includes(address)
+      ? route.fallback() : route.fulfill({ json: [] }));
+    await page.route("**/api/marketplace*", async route => {
+      const request = route.request();
+      if (request.method() !== "POST") return route.fulfill({ json: new URL(request.url()).searchParams.has("clock")
+        ? { revision: 0, issuedAtMs: clock.now } : { profiles: [], listings: [] } });
+      const body = request.postDataJSON();
+      expect(body.sellerAddress).toBe(address);
+      expect(body.proof.signature).toBeTruthy();
+      expect(body.file).toBeUndefined();
+      actions.push(body.action);
+      if (body.action === "sync-links") {
+        expect(body.fragment).toBeUndefined();
+        return route.fulfill({ json: { links: [...saved.values()] } });
+      }
+      expect(body.action).toBe("save-link");
+      const offer = await verifySignedOffer(body.fragment, { network: "preprod", settingsPolicyId: policyId });
+      expect(offer.terms.sellerAddress).toBe(address);
+      expect(offer.offerId).toBe(body.data.offerId);
+      saved.set(offer.offerId, { fragment: body.fragment, savedAtMs: clock.now });
+      return route.fulfill({ status: 201, json: { saved: true } });
+    });
+  }
+  return { prepare, actions, clock };
+}
+
+const testKeys = () => generateKeyPairSync("ed25519");
+
+async function syncSavedLinks(page: Page) {
+  await page.getByRole("button", { name: "Sync Unlisted" }).click();
+  const sign = page.getByRole("button", { name: "Sign to sync" });
+  await sign.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await page.getByRole("dialog", { name: "Unlisted offers synced" }).getByRole("button", { name: "Close" }).click();
+}
+
+test("Unlisted links survive disconnect, sync to a second device and keep their signed expiry", async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const keys = testKeys();
+  const { prepare, actions, clock } = privateLinks();
+  await prepare(page, keys);
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const ready = page.getByRole("dialog", { name: "Your offer link is ready" });
+  const link = await ready.getByLabel("Offer link").inputValue();
+  await expect(ready.getByRole("alert")).toHaveCount(0);
+  await closeUnlisted(page);
+  expect(await signatureRequests(page)).toBe(2);
+  expect(actions).toEqual(["save-link"]);
+  await page.getByRole("banner").getByRole("button", { name: /^Connected wallet/ }).click();
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const notice = page.getByRole("region", { name: "Wallet connection" });
+  await expect(notice).toContainText("Wallet disconnected");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await notice.getByRole("button", { name: "Connect again" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Test CIP-30 wallet" }).click();
+  await expect(page.getByRole("banner").getByRole("button", { name: /^Connected wallet/ })).toBeVisible();
+  await page.goto("/sell?view=listings");
+  const card = page.locator("li.owner-card");
+  await expect(card.getByLabel("Offer link")).toHaveValue(link);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: async (url: string) => { document.body.dataset.copied = url; } },
+  }));
+  const copy = card.getByRole("button", { name: "Copy link" });
+  await copy.click();
+  await expect(card.getByRole("button", { name: "Link copied" })).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", link);
+  await expect(copy).toBeVisible({ timeout: 3500 });
+  expect(await signatureRequests(page)).toBe(0);
+
+  const second = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  try {
+    await prepare(second, keys);
+    await second.goto("/sell");
+    await connect(second);
+    await expect(second.getByRole("banner").getByRole("button", { name: /^Connected wallet/ })).toBeVisible();
+    await second.goto("/sell?view=listings");
+    await expect(second.getByText("You haven’t listed any items yet.")).toBeVisible();
+    expect(await signatureRequests(second)).toBe(0);
+    await syncSavedLinks(second);
+    const recovered = second.locator("li.owner-card");
+    await expect(recovered.getByLabel("Offer link")).toHaveValue(link);
+    await expect(recovered.locator(".item-time")).toContainText("1 h left");
+    expect(await signatureRequests(second)).toBe(1);
+    await syncSavedLinks(second);
+    await expect(recovered).toHaveCount(1);
+    expect(await second.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    clock.now += 3_601_000;
+    await second.clock.setFixedTime(clock.now);
+    await second.reload();
+    await expect(recovered.locator(".item-time")).toContainText("Link expired");
+    await expect(recovered.getByRole("button", { name: "Copy link" })).toHaveCount(0);
+    await expect(recovered.getByRole("button", { name: "Sign a new link" })).toBeVisible();
+    expect(await signatureRequests(second)).toBe(0);
+    expect(actions).toEqual(["save-link", "sync-links", "sync-links"]);
+  } finally {
+    await second.close();
+  }
+});
+
+test("declining the second signature keeps the original Unlisted link and allows saving it later", async ({ page }) => {
+  const { prepare, actions } = privateLinks();
+  await prepare(page, testKeys(), { rejectDataRequest: 2 });
+  await page.goto("/sell");
+  await connect(page);
+  await completeDraft(page);
+  const ready = page.getByRole("dialog", { name: "Your offer link is ready" });
+  await expect(ready.getByRole("alert")).toContainText("The link is saved in this browser.");
+  const link = await ready.getByLabel("Offer link").inputValue();
+  await closeUnlisted(page);
+  expect(await signatureRequests(page)).toBe(2);
+  expect(actions).toHaveLength(0);
+  await expect(page.getByRole("button", { name: "Retry saving link" })).toBeVisible();
+  await page.goto("/sell?view=listings");
+  const options = page.getByRole("button", { name: "More options for Film camera" });
+  await options.click();
+  await page.getByRole("button", { name: "Save across devices" }).click();
+  await page.getByRole("button", { name: "Sign to save" }).click();
+  await page.getByRole("dialog", { name: "Link saved" }).getByRole("button", { name: "Close" }).click();
+  await expect(page.getByLabel("Offer link")).toHaveValue(link);
+  await options.click();
+  await expect(page.getByText(/Saved across devices/)).toBeVisible();
+  expect(actions).toEqual(["save-link"]);
+  expect(await signatureRequests(page)).toBe(1);
 });

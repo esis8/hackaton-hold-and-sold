@@ -79,7 +79,16 @@ async function actor(scope = policyId) {
     const publication = await command(fragment, revision, Date.now(), image, prior.data.offerId);
     return authorize({ ...publication, action: "renew", previousFragment: prior.fragment, file: undefined });
   }
-  return { address, command, offer, authorize, expired, renew };
+  async function saveLink(fragment) {
+    const { offerId } = await protocol.verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: scope });
+    const data = { offerId, accessHash: await fingerprint(await readCapability(fragment)) };
+    const consent = await authorize({ action: "save-link", revision: 0, sellerAddress: address, issuedAtMs: Date.now(), data });
+    return { ...consent, fragment };
+  }
+  const syncLinks = (issuedAtMs = Date.now()) => authorize({
+    action: "sync-links", sellerAddress: address, revision: 0, issuedAtMs, data: {},
+  });
+  return { address, command, offer, authorize, expired, renew, saveLink, syncLinks };
 }
 
 const write = (config, command, headers = {}) => marketplace(new Request(path, {
@@ -415,6 +424,24 @@ test("the bundled Vercel function verifies signatures and Settings with simulate
   const prior = await api.fetch(new Request(path + "?offer=" + publish.data.offerId.slice(0, 32)));
   assert.equal(prior.status, 200);
   assert.deepEqual((await prior.json()).listing, { ...data.listings[0], status: "expired" });
+
+  const savedOffer = await seller.offer({ settingsPolicyId: settings.policyId, expiresAtMs: Date.now() + 3600_000 });
+  const save = await seller.saveLink(savedOffer);
+  const writesBeforeSave = writes;
+  assert.equal((await call(save)).status, 201);
+  assert.equal((await call(save)).status, 201);
+  assert.equal(writes, writesBeforeSave + 1);
+  assert.ok(!snapshot.includes(savedOffer));
+  assert.ok(!(await (await call()).text()).includes(savedOffer));
+  const readsBeforeSync = reads;
+  const synced = await call(await seller.syncLinks());
+  assert.equal(synced.status, 200);
+  assert.equal(synced.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual((await synced.json()).links, [{ fragment: savedOffer, savedAtMs: save.issuedAtMs }]);
+  assert.equal(reads, readsBeforeSync + 1);
+  assert.equal((await call(await seller.syncLinks())).status, 200);
+  assert.equal(reads, readsBeforeSync + 1);
+  assert.equal(writes, writesBeforeSave + 1);
   process.env.VERCEL_ENV = "preview";
   assert.equal((await call()).status, 503);
   assert.equal((await api.fetch(new Request(path + "?share=" + id))).status, 503);
@@ -943,4 +970,37 @@ test("public offer metadata and JPEGs require a visible signed listing and escap
   assert.equal((await write(config, await seller.command({ ...profile, showListings: false }, 2))).status, 201);
   assert.equal((await open()).status, 404);
   assert.equal((await open(true)).status, 404);
+});
+
+test("Unlisted links sync only with the signing seller across sessions, including expired offers", async t => {
+  const config = fixture(t);
+  const remote = { ...config, store: config.open() };
+  const seller = await actor();
+  const guest = await actor();
+  const active = await seller.offer({ expiresAtMs: Date.now() + 3600_000 });
+  const expired = await seller.offer({ expiresAtMs: Date.now() - 60_000 });
+  const original = await seller.saveLink(active);
+  const prior = await seller.saveLink(expired);
+  assert.equal((await write(config, { ...original, fragment: expired })).status, 403);
+  assert.equal((await write(config, { ...original, sellerAddress: guest.address })).status, 403);
+  assert.equal((await write(config, original)).status, 201);
+  assert.equal((await write(config, original)).status, 201);
+  assert.equal((await write(config, prior)).status, 201);
+  assert.equal(config.objects.size, 2);
+  assert.ok(!(await config.store.read()).includes(active));
+  assert.deepEqual(await read(remote), { profiles: [], listings: [] });
+  assert.equal((await get(remote, "?offer=" + original.data.offerId.slice(0, 32))).status, 404);
+  assert.deepEqual(await (await write(remote, await guest.syncLinks())).json(), { links: [] });
+  assert.equal((await write(remote, { ...await guest.syncLinks(), sellerAddress: seller.address })).status, 403);
+  assert.equal((await write(remote, await seller.syncLinks(Date.now() - 301_000))).status, 409);
+  assert.equal((await write(remote, await seller.syncLinks(), { origin: "https://other.example" })).status, 403);
+  const response = await write(remote, await seller.syncLinks());
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  const { links } = await response.json();
+  assert.deepEqual(links.map(row => row.fragment), [expired, active]);
+  assert.equal((await write(config, await seller.command(active))).status, 201);
+  assert.deepEqual(await read(remote), { profiles: [], listings: [] });
+  for (const [key] of config.objects) config.objects.set(key, Buffer.from("invalid"));
+  assert.equal((await write(remote, await seller.syncLinks())).status, 503);
 });

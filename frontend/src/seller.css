@@ -61,6 +61,8 @@
 .share-footer .button { min-height: 48px; padding: 9px; }
 .my-listings { max-width: 1040px; margin: auto; }
 .owner-intro p { margin-top: 6px; }
+.owner-tools { display: flex; gap: 10px; flex: none; }
+.owner-tools button { white-space: nowrap; }
 .owner-intro h1 { font-size: 34px; }
 .owner-warning { margin-bottom: 16px; }
 .owner-warning button { margin-left: 10px; }
@@ -123,7 +125,8 @@
   .owner-intro .button { display: none; }
   .owner-intro h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .owner-intro p { margin: 0; }
-  .owner-intro { margin-bottom: 14px; }
+  .owner-intro { flex-direction: column; align-items: start; gap: 10px; margin-bottom: 14px; }
+  .owner-tools button { min-height: 40px; }
   .owner-details { grid-template-columns: 72px minmax(0, 1fr); gap: 12px; padding: 12px; }
   .owner-details img { width: 72px; height: 72px; }
   .owner-title { gap: 6px; }

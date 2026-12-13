@@ -9,13 +9,14 @@ export type ProfileData = {
   photoRef?: string;
 };
 export type ListingData = { offerId: string; previousOfferId?: string; validFromMs?: number; accessHash: string; photoRef: string };
+export type LinkData = Pick<ListingData, "offerId" | "accessHash">;
 export function fingerprint(value: Uint8Array | string): Promise<string>;
 export function photoReference(photo: OfferImage): Promise<string>;
 export function readCapability(fragment: string): Promise<string>;
 export function consentPayload(command: {
-  action: "create" | "edit" | "publish" | "unlisted" | "sold" | "renew" | "expired";
+  action: "create" | "edit" | "publish" | "unlisted" | "sold" | "renew" | "expired" | "save-link" | "sync-links";
   sellerAddress: string;
   revision: number;
   issuedAtMs: number;
-  data: ProfileData | ListingData | Record<string, never>;
+  data: ProfileData | ListingData | LinkData | Record<string, never>;
 }, origin: string, policyId: string): Promise<string>;

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { pubKeyAddress, serializeAddressObj } from "@meshsdk/core";
 import type { ReservationDatum } from "hold-and-sold-off-chain";
 import type { ConnectedWallet } from "./wallet";
@@ -128,18 +128,25 @@ export function useLinkCopy(value: string) {
       input.current?.select();
     }
   }, [copied, result]);
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setResult(undefined), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [copied, result]);
   const message = copied === undefined ? "" : copied ? "Link copied." : "Use your browser’s copy command.";
   return { input, copy, copied, message };
 }
 
 export function Share({ label, value, id = "share-link" }: { label: string; value: string; id?: string }) {
-  const { input, copy, message } = useLinkCopy(value);
+  const { input, copy, copied, message } = useLinkCopy(value);
   return <div className="share">
     <label htmlFor={id}>{label}</label>
     <div className="inline-control">
       <input ref={input} id={id} value={value} readOnly onFocus={(event) => event.currentTarget.select()} />
-      <button type="button" className="secondary" onClick={copy}>Copy link</button>
+      <button type="button" className="secondary" data-copied={!!copied} onClick={copy}>
+        {copied ? "Link copied" : "Copy link"}
+      </button>
     </div>
-    {message && <small role="status">{message}</small>}
+    <span className={copied === false ? "manual-copy" : "sr"} role="status">{message}</span>
   </div>;
 }

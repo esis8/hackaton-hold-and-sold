@@ -1,17 +1,18 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  Check, Clock3, Ellipsis, Globe, Link2, ListFilter, Pencil, Plus, ReceiptText, RefreshCw, Share, Wallet, X,
+  Check, Clock3, CloudDownload, CloudUpload, Ellipsis, Globe, Link2, ListFilter, Pencil, Plus, ReceiptText, RefreshCw, Share, Wallet, X,
 } from "lucide-react";
 import type { OfferStatus, SignedOffer } from "hold-and-sold-off-chain";
 import { Badge, labels } from "./Icons";
 import { dateTime, receiptFragment, shareUrl } from "./links";
-import { savedSellerOffers } from "./listingPreview";
+import { keepUnlisted, rememberListing, savedSellerOffers } from "./listingPreview";
+import { saveUnlistedLink, syncUnlistedLinks } from "./marketplaceClient";
 import type { Market } from "./Marketplace";
 import {
   amount, CopyOffer, offerLink, OfferLinkField, OfferShare, offerTime, remaining, useListingClock, type SellerItem,
 } from "./OfferShare";
 import { imageSource } from "./photo";
-import { chain, walletReservations } from "./preprod";
+import { chain, checkWalletFunds, walletReservations } from "./preprod";
 import { Alert, Modal, Skeleton, useLinkCopy, type WalletContext } from "./ui";
 import { Publish } from "./views";
 import { checkIdentity } from "./wallet";
@@ -20,7 +21,7 @@ type Filter = "all" | OfferStatus;
 const filters: Filter[] = ["all", "available", "reserved", "expired", "sold", "unknown"];
 
 // Public offers are verified by loadMarketplace. Signed links never leave this tab during lookup.
-function useSellerItems({ wallet, walletError }: WalletContext, { snapshot, error }: Market) {
+function useSellerItems({ wallet, walletError }: WalletContext, { snapshot, error }: Market, restored: SellerItem[]) {
   const [items, setItems] = useState<SellerItem[]>();
   const [warning, setWarning] = useState("");
   useEffect(() => {
@@ -36,7 +37,12 @@ function useSellerItems({ wallet, walletError }: WalletContext, { snapshot, erro
       const published = new Set(publicItems.map(item => item.offer.offerId));
       const saved = await savedSellerOffers(wallet, signal).catch(() => undefined);
       signal.throwIfAborted();
-      const local = (saved ?? []).filter(entry => !published.has(entry.offer.offerId));
+      const savedById = new Map(restored.map(entry => [entry.offer.offerId, entry]));
+      for (const entry of saved ?? []) {
+        const synced = entry.synced || savedById.has(entry.offer.offerId);
+        savedById.set(entry.offer.offerId, { ...entry, synced, status: "unknown" });
+      }
+      const local = [...savedById.values()].filter(entry => !published.has(entry.offer.offerId));
       const states = local.length ? await chain().then(app =>
         app.queryOfferStatuses(local.map(entry => entry.offer), signal)).catch(() => undefined) : undefined;
       signal.throwIfAborted();
@@ -57,7 +63,7 @@ function useSellerItems({ wallet, walletError }: WalletContext, { snapshot, erro
       setWarning("Could not verify this wallet. Please reconnect and try again.");
     });
     return () => request.abort();
-  }, [wallet, walletError, snapshot, error]);
+  }, [wallet, walletError, snapshot, error, restored]);
   return { items, warning };
 }
 
@@ -69,7 +75,9 @@ function ListingTime({ item, now }: { item: SellerItem; now: number }) {
   if (status === "sold") return <p className="item-time paid"><Check />Sold · you received {amount(principalLovelace - feeLovelace)} tADA</p>;
   if (status === "reserved") return <p className="item-time"><Clock3 />{reservedUntilMs && reservedUntilMs > now
     ? "Reserved · buyer can pay until " + offerTime(reservedUntilMs, now) : "Reserved · check the reservation"}</p>;
-  if (status === "unknown") return <p className="item-time"><Clock3 />Availability unverified</p>;
+  if (status === "unknown") return <p className="item-time"><Clock3 />
+    {left > 0 ? "Link expires in " + remaining(left) : "Link expired " + offerTime(expiresAtMs, now)} · status unverified
+  </p>;
   return <div className={"item-timer" + (left <= 10 * 60000 ? " ending" : "")}>
     <p className="item-time"><Clock3 />
       <time dateTime={new Date(expiresAtMs).toISOString()} title={dateTime(expiresAtMs)}>
@@ -115,8 +123,8 @@ function ReceiptAction({ item, context }: { item: SellerItem; context: WalletCon
     </button>;
 }
 
-function ListingCard({ item, now, context, replace }: {
-  item: SellerItem; now: number; context: WalletContext; replace(offer: SignedOffer): void;
+function ListingCard({ item, now, context, replace, save }: {
+  item: SellerItem; now: number; context: WalletContext; replace(offer: SignedOffer): void; save(item: SellerItem): void;
 }) {
   const { offer, status, storefront, publishedAtMs, signedAtMs } = item;
   const { title, principalLovelace, reserveDurationMs, expiresAtMs } = offer.terms;
@@ -150,7 +158,7 @@ function ListingCard({ item, now, context, replace }: {
           <i aria-hidden="true" data-public={!!storefront} /><span>{visibility}</span>
         </button>
       </> : status === "sold" || status === "reserved" ? <ReceiptAction item={item} context={context} /> :
-        status === "expired" && signedAtMs && !storefront && !item.previouslyPublic ?
+        status === "expired" && !storefront && !item.previouslyPublic ?
           <button type="button" className="secondary" onClick={() => replace(offer)}><Pencil />Sign a new link</button> :
           status === "expired" ? <a className="button secondary" href="/profile#renewals"><Pencil />Manage expired listings</a> :
             <a className="button secondary" href={link}>Check availability</a>}
@@ -169,6 +177,11 @@ function ListingCard({ item, now, context, replace }: {
         {panel === "options" ? <>
           <a className="button secondary" href={link}>Open listing</a>
           {storefront && <a className="button secondary" href={"/@" + storefront}>View on storefront</a>}
+          {!storefront && !item.previouslyPublic && (item.synced ?
+            <p className="muted">Saved across devices. Use Sync Unlisted with the same wallet to retrieve this link.</p> :
+            <button type="button" className="secondary" onClick={() => { close(); save(item); }}>
+              <CloudUpload />Save across devices
+            </button>)}
           {status !== "expired" && <button type="button" onClick={() => setPanel("share")}>Share link</button>}
         </> : <>
           <p>{storefront ? "This item is public. You can hide all your marketplace listings in your profile. Existing signed links can still be forwarded." :
@@ -182,7 +195,67 @@ function ListingCard({ item, now, context, replace }: {
 
 export function MyListings({ context, market }: { context: WalletContext; market: Market }) {
   const { wallet, restoring } = context;
-  const { items, warning } = useSellerItems(context, market);
+  const [restored, setRestored] = useState<SellerItem[]>([]);
+  const { items, warning } = useSellerItems(context, market, restored);
+  const [sync, setSync] = useState<"read" | SellerItem>();
+  const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const syncTitle = useId();
+  const { setPublishing, selectedPreprod } = context;
+  useEffect(() => () => {
+    if (request.current) {
+      request.current.abort();
+      setPublishing(false);
+    }
+  }, [setPublishing]);
+  function dismiss() {
+    request.current?.abort();
+    setFailure("");
+    setSync(undefined);
+  }
+  async function syncLinks() {
+    if (!wallet || request.current || !sync) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    request.current = controller;
+    setWorking(true);
+    setPublishing(true);
+    setFailure("");
+    try {
+      if (!wallet.api.cip142) await checkWalletFunds(wallet, selectedPreprod);
+      signal.throwIfAborted();
+      const entries = sync === "read" ? await syncUnlistedLinks(wallet, signal) :
+        await saveUnlistedLink(wallet, sync.fragment, signal).then(() => [sync]);
+      signal.throwIfAborted();
+      let persisted = true;
+      for (const { offer, fragment } of entries) {
+        rememberListing(offer, wallet, fragment);
+        if (!keepUnlisted(wallet, offer, fragment, undefined, true)) persisted = false;
+      }
+      setRestored(previous => {
+        const merged = new Map(previous.map(entry => [entry.offer.offerId, entry]));
+        for (const { offer, fragment } of entries) {
+          merged.set(offer.offerId, { offer, fragment, synced: true, status: "unknown" });
+        }
+        return [...merged.values()];
+      });
+      setFilter("all");
+      setSync(undefined);
+      context.notify({ title: sync === "read" ? "Unlisted offers synced" : "Link saved",
+        message: !persisted ? "This browser couldn’t keep a local copy. Sync again after reconnecting." :
+          sync !== "read" ? "Use Sync Unlisted on your other devices to retrieve this link." :
+          entries.length ? "Your saved offers are now in My listings." : "There are no Unlisted links saved for this wallet yet." });
+    } catch (error) {
+      if (!signal.aborted && !context.walletError(error)) {
+        setFailure(error instanceof Error && error.message !== "Failed to fetch" ? error.message : "Could not sync links. Try again.");
+      }
+    } finally {
+      request.current = null;
+      setWorking(false);
+      setPublishing(false);
+    }
+  }
   const [filter, setFilter] = useState<Filter>("all");
   const [template, setTemplate] = useState<SignedOffer>();
   const now = useListingClock();
@@ -200,8 +273,29 @@ export function MyListings({ context, market }: { context: WalletContext; market
       <div><h1>My listings</h1>
         {(loading || !!rows.length) && <p className="muted">Your signed offers. Copy a link any time to share it again.</p>}
       </div>
-      {wallet && !!rows.length && <a className="button" href="/sell"><Plus />List an item</a>}
+      {wallet && <div className="owner-tools">
+        <button className="secondary" type="button" aria-haspopup="dialog" onClick={() => setSync("read")} disabled={working}>
+          <CloudDownload />Sync Unlisted
+        </button>
+        {!!rows.length && <a className="button" href="/sell"><Plus />List an item</a>}
+      </div>}
     </div>
+    {wallet && sync && <Modal className="notice-dialog" titleId={syncTitle} dismiss={dismiss}>
+      <div className="form">
+        <h2 id={syncTitle}>{sync === "read" ? "Sync Unlisted" : "Save across devices"}</h2>
+        <p>{sync === "read" ? "Sign a read request to load this wallet’s saved Unlisted links, including expired offers, on this browser." :
+          "Sign to save the Unlisted link and thumbnail for “" + sync.offer.terms.title + "” privately for your other devices."}</p>
+        <small>This data signature won’t publish anything or move funds. Anyone with an offer link can forward it.</small>
+        {!wallet.api.cip142 && !selectedPreprod && <Alert>Select Preprod in your wallet and confirm it on this page first.</Alert>}
+        {failure && <Alert danger>{failure}</Alert>}
+        <div className="buttons">
+          <button type="button" className="secondary" onClick={dismiss}>Cancel</button>
+          <button type="button" disabled={working || (!wallet.api.cip142 && !selectedPreprod)} onClick={syncLinks}>
+            {working ? "Checking wallet…" : sync === "read" ? "Sign to sync" : "Sign to save"}
+          </button>
+        </div>
+      </div>
+    </Modal>}
     {warning && <div className="owner-warning"><Alert danger>{warning}
       <button type="button" className="text-link" onClick={market.refreshOffer}><RefreshCw />Try again</button></Alert></div>}
     {loading ? <div className="owner-loading" role="status" aria-label="Loading listings">
@@ -227,14 +321,14 @@ export function MyListings({ context, market }: { context: WalletContext; market
         })}
       </div>
       <ul className="owner-items">{visible.map(item =>
-        <ListingCard key={item.offer.offerId} item={item} context={context} now={now} replace={offer => {
+        <ListingCard key={item.offer.offerId} item={item} context={context} now={now} save={setSync} replace={offer => {
           setTemplate(offer);
           window.scrollTo({ top: 0 });
         }} />)}</ul>
       {!visible.length && <div className="panel owner-empty">No listings match this filter.</div>}
     </>}
     {wallet && !loading && (!!rows.length || profile) && <p className="owner-note">
-      {!!rows.length && <>Public listings appear on Marketplace and your storefront. Unlisted links are available in this tab until you disconnect.
+      {!!rows.length && <>Public listings appear on Marketplace and your storefront. Unlisted links stay in this browser. On another device, connect the same wallet and choose Sync Unlisted.
         Anyone with a link can forward it. </>}{profile && <a href="/profile#renewals">Manage expired listings</a>}
     </p>}
   </div>;

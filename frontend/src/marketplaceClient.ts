@@ -1,7 +1,7 @@
 import { encodeOfferFragment, offerPayloadHex, verifySignedOffer, type OfferImage, type OfferTerms, type Receipt, type SignedOffer } from "hold-and-sold-off-chain";
 import { chain, chainTime, currentTerms, walletReservations } from "./preprod";
 import { checkIdentity, signOffer, WalletChanged, type ConnectedWallet } from "./wallet";
-import { consentPayload, fingerprint, photoReference, readCapability, type ListingData, type ProfileData } from "../server/marketplaceMessage.mjs";
+import { consentPayload, fingerprint, photoReference, readCapability, type ListingData, type LinkData, type ProfileData } from "../server/marketplaceMessage.mjs";
 import { MAX_CLOCK_DRIFT_MS, PUBLIC_VALIDITY_MS, listingExpiry, missingOfferExpiry } from "../server/marketplaceValidity.mjs";
 export { PUBLIC_VALIDITY_MS, DEFAULT_UNLISTED_MINUTES, MAX_UNLISTED_MINUTES, UNLISTED_MINUTES, listingExpiry } from "../server/marketplaceValidity.mjs";
 
@@ -267,17 +267,20 @@ function upload(photo: OfferImage | undefined, max: number) {
 }
 
 async function authorize<T>(
-  wallet: ConnectedWallet, data: ProfileData | ListingData | Record<string, never>, photo: OfferImage | undefined,
-  listing?: { action: "publish" | "unlisted" | "sold" | "renew" | "expired"; fragment?: string; previousFragment?: string }, signal?: AbortSignal,
+  wallet: ConnectedWallet, data: ProfileData | ListingData | LinkData | Record<string, never>, photo: OfferImage | undefined,
+  listing?: { action: "publish" | "unlisted" | "sold" | "renew" | "expired" | "save-link" | "sync-links"; fragment?: string; previousFragment?: string }, signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
   const file = upload(photo, (listing ? 200 : 40) * 1024);
   await checkIdentity(wallet);
   const sellerAddress = wallet.address;
-  const unlisted = listing?.action === "unlisted";
+  const unlisted = listing?.action === "unlisted" || listing?.action === "save-link" || listing?.action === "sync-links";
   const { revision, issuedAtMs } = await request<{ revision: number; issuedAtMs: number }>(
     unlisted ? "?clock=1" : "?seller=" + encodeURIComponent(sellerAddress), signal,
   );
+  if (unlisted && (revision !== 0 || !Number.isSafeInteger(issuedAtMs))) {
+    throw new Error("Unlisted storage is not available. Keep your signed link.");
+  }
   if (listing && !unlisted && !revision) throw new Error("Create a public profile before publishing a listing.");
   const action = listing?.action ?? (revision ? "edit" : "create");
   const command = { action, sellerAddress, revision, issuedAtMs, data } as const;
@@ -294,6 +297,32 @@ async function authorize<T>(
   await checkIdentity(wallet);
   signal?.throwIfAborted();
   return request<T>("", signal, { ...command, proof, file, fragment: listing?.fragment, previousFragment: listing?.previousFragment });
+}
+
+export async function saveUnlistedLink(wallet: ConnectedWallet, fragment: string, signal: AbortSignal) {
+  const offer = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
+  if (offer.terms.sellerAddress !== wallet.address) throw new Error("Connect the seller wallet for this link.");
+  const data = { offerId: offer.offerId, accessHash: await fingerprint(await readCapability(fragment)) };
+  const result = await authorize<{ saved: boolean }>(wallet, data, undefined, { action: "save-link", fragment }, signal);
+  if (!result.saved) throw new Error("Link storage was not confirmed.");
+}
+
+export async function syncUnlistedLinks(wallet: ConnectedWallet, signal: AbortSignal) {
+  const result = await authorize<{ links: { fragment: string; savedAtMs: number }[] }>(
+    wallet, {}, undefined, { action: "sync-links" }, signal,
+  );
+  const entries = [];
+  for (const { fragment, savedAtMs } of result.links) {
+    signal.throwIfAborted();
+    const offer = await verifySignedOffer(fragment, { network: "preprod", settingsPolicyId: __PREPROD_SETTINGS__.policyId });
+    if (offer.terms.sellerAddress !== wallet.address || !Number.isSafeInteger(savedAtMs)) {
+      throw new Error("A saved link does not match the connected seller.");
+    }
+    entries.push({ offer, fragment, savedAtMs });
+  }
+  await checkIdentity(wallet);
+  signal.throwIfAborted();
+  return entries;
 }
 
 export async function savePublicProfile(wallet: ConnectedWallet, input: PublicProfileInput, signal?: AbortSignal): Promise<PublicProfile> {

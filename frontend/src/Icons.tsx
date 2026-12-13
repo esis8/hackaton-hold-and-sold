@@ -14,10 +14,10 @@ export function Badge({ status }: { status: OfferStatus }) {
 export function CopyButton({ value, label, share = false, iconOnly = false }: { value: string; label: string; share?: boolean; iconOnly?: boolean }) {
   const [result, setResult] = useState("");
   useEffect(() => {
-    if (!iconOnly || result !== "Copied") return;
+    if (result !== "Copied") return;
     const timer = window.setTimeout(() => setResult(""), 2000);
     return () => window.clearTimeout(timer);
-  }, [iconOnly, result]);
+  }, [result]);
   async function copy() {
     setResult("");
     try {

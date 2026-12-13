@@ -17,7 +17,8 @@ export function readCapability(fragment) {
 
 export async function consentPayload(command, origin, policyId) {
   const { action, sellerAddress, revision, issuedAtMs, data } = command;
-  const fields = action === "expired" ? [] : action === "publish" || action === "unlisted" || action === "sold" || action === "renew"
+  const fields = action === "expired" || action === "sync-links" ? [] :
+    action === "save-link" ? [data.offerId, data.accessHash] : action === "publish" || action === "unlisted" || action === "sold" || action === "renew"
     ? [data.offerId, data.accessHash, data.photoRef]
     : [data.displayName, data.username, data.area ?? null, data.bio ?? null, data.showListings, data.photoRef ?? null];
   // Preserve existing v2 consents while binding a relist to its predecessor.
@@ -28,6 +29,8 @@ export async function consentPayload(command, origin, policyId) {
     fields.push(["public-start-ms", data.validFromMs]);
   }
   const purpose = {
+    "save-link": "Save my Unlisted offer link and signed thumbnail for access on my devices",
+    "sync-links": "Read my saved Unlisted offer links and signed thumbnails",
     expired: "Read my expired public listings", renew: "Renew this public listing and reuse its photo",
     sold: "Show completed sale and signed offer with photo in Marketplace",
     publish: "Publish signed offer and photo", unlisted: "Upload unlisted photo for link holders",

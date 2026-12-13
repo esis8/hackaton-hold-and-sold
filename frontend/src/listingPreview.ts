@@ -37,13 +37,41 @@ export function listingPreview(offerId: string, wallet: ConnectedWallet): Previe
   }
 }
 
-// Only the seller's tab needs the full signed link. Verify it again before using it.
+// Session links include public listings and relist aliases. Only Unlisted links need a durable local copy.
+function localPrefix(wallet: ConnectedWallet) {
+  return "hold-and-sold/preprod/unlisted-v1/" + accountId(wallet) + "/";
+}
+
+type StoredLink = { fragment: string; signedAtMs?: number; synced?: boolean };
+
+function storedLink(name: string): StoredLink | undefined {
+  try {
+    const row = JSON.parse(localStorage.getItem(name) ?? "null") as StoredLink | null;
+    if (row && typeof row.fragment === "string" && row.fragment.startsWith("#hs1=")) return row;
+  } catch { /* A damaged entry must not hide the other listings. */ }
+}
+
+export function keepUnlisted(wallet: ConnectedWallet, offer: SignedOffer, fragment: string, signedAtMs?: number, synced = false) {
+  if (__FIXTURE_MODE__ || offer.terms.sellerAddress !== wallet.address) return false;
+  const name = localPrefix(wallet) + offer.offerId;
+  const old = storedLink(name);
+  try {
+    localStorage.setItem(name, JSON.stringify({
+      fragment, signedAtMs: signedAtMs ?? old?.signedAtMs, synced: synced || old?.synced === true,
+    }));
+    return true;
+  } catch { return false; }
+}
+
 export function rememberSellerLink(wallet: ConnectedWallet, id: string, fragment: string) {
   try { sessionStorage.setItem(sellerLinkPrefix + key(id, wallet), fragment); } catch { /* Optional for private browsing. */ }
 }
 
 export function sellerLink(wallet: ConnectedWallet, id: string) {
-  try { return sessionStorage.getItem(sellerLinkPrefix + key(id, wallet)) ?? undefined; } catch { return undefined; }
+  try {
+    const session = sessionStorage.getItem(sellerLinkPrefix + key(id, wallet));
+    return session ?? storedLink(localPrefix(wallet) + id)?.fragment;
+  } catch { return undefined; }
 }
 
 function timingKey(wallet: ConnectedWallet, offerId: string) {
@@ -60,19 +88,32 @@ export function rememberPublicItem(wallet: ConnectedWallet, offerId: string) {
 
 // Only return signed offers stored under the active seller's own offer ID, never a relisting alias.
 export async function savedSellerOffers(wallet: ConnectedWallet, signal: AbortSignal) {
-  const offers: { offer: SignedOffer; fragment: string; signedAtMs?: number; previouslyPublic: boolean }[] = [];
-  const keys = Object.keys(sessionStorage).filter(name => name.startsWith(sellerLinkPrefix));
-  for (const name of keys) {
+  const offers = new Map<string, StoredLink & { offer: SignedOffer; previouslyPublic: boolean }>();
+  const prefix = localPrefix(wallet);
+  const validTime = (value: number | undefined, offer: SignedOffer) =>
+    value && Number.isSafeInteger(value) && value > 0 && value < offer.terms.expiresAtMs ? value : undefined;
+  for (const name of Object.keys(localStorage).filter(key => key.startsWith(prefix))) {
+    signal.throwIfAborted();
+    const row = storedLink(name);
+    if (!row) continue;
+    const offer = await verifyOffer(row.fragment).catch(() => undefined);
+    if (offer?.terms.sellerAddress === wallet.address && name === prefix + offer.offerId) {
+      offers.set(offer.offerId, { offer, fragment: row.fragment, previouslyPublic: false,
+        signedAtMs: validTime(row.signedAtMs, offer), synced: row.synced === true });
+    }
+  }
+  for (const name of Object.keys(sessionStorage).filter(key => key.startsWith(sellerLinkPrefix))) {
     signal.throwIfAborted();
     const fragment = sessionStorage.getItem(name);
     if (!fragment?.startsWith("#hs1=")) continue;
     const offer = await verifyOffer(fragment).catch(() => undefined);
-    if (offer?.terms.sellerAddress === wallet.address && name === sellerLinkPrefix + key(offer.offerId, wallet)) {
-      const time = Number(sessionStorage.getItem(timingKey(wallet, offer.offerId)));
-      const signedAtMs = Number.isSafeInteger(time) && time > 0 && time < offer.terms.expiresAtMs ? time : undefined;
-      const previouslyPublic = sessionStorage.getItem(sellerLinkPrefix + "public/" + key(offer.offerId, wallet)) === "1";
-      offers.push({ offer, fragment, signedAtMs, previouslyPublic });
+    if (!offer || offer.terms.sellerAddress !== wallet.address || name !== sellerLinkPrefix + key(offer.offerId, wallet)) continue;
+    const signedAtMs = validTime(Number(sessionStorage.getItem(timingKey(wallet, offer.offerId))), offer);
+    const previouslyPublic = sessionStorage.getItem(sellerLinkPrefix + "public/" + key(offer.offerId, wallet)) === "1";
+    if (!offers.has(offer.offerId)) {
+      offers.set(offer.offerId, { offer, fragment, signedAtMs, previouslyPublic });
+      if (signedAtMs && !previouslyPublic) keepUnlisted(wallet, offer, fragment, signedAtMs);
     }
   }
-  return offers;
+  return Array.from(offers.values());
 }
