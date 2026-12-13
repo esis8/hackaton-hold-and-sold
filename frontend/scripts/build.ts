@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { loadEnv } from "vite";
@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const dist = new URL("../dist/", import.meta.url);
 
 await mkdir(dist, { recursive: true });
+await cp(new URL("../public/", import.meta.url), dist, { recursive: true });
 const result = await build({
   absWorkingDir: root,
   entryPoints: ["src/main.tsx"],
