@@ -2,6 +2,10 @@
 
 Hold & Sold helps buyers and sellers trade secondhand goods in person on Cardano. A seller signs an offer and shares a link or publishes it in Marketplace. The buyer reserves test ADA (tADA) in a smart contract, inspects the item in person and can release payment before the deadline. Once the deadline passes, the buyer can reclaim the full reserved amount if the reservation is still open. The seller should verify the confirmed payment before handing over the item.
 
+## Project pitch
+
+[Open the Preprod app](https://hackaton-hold-and-sold.vercel.app/) · [View the pitch deck (PDF)](Hold-and-Sold_Pitch.pdf) · [Watch the 90-second video on YouTube](https://youtu.be/NCt3vFY2MLE)
+
 ## Team
 
 - [@esis8](https://github.com/esis8) — sole team member.
