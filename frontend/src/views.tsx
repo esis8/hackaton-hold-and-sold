@@ -1,4 +1,4 @@
-import { Camera, CheckCircle2, LockKeyhole, CircleHelp, Timer, Link2 } from "lucide-react";
+import { Camera, CheckCircle2, LockKeyhole, CircleHelp, Timer, Link2, ListFilter, Share as ShareIcon } from "lucide-react";
 import { OfferLoading, OfferPage } from "./OfferPage";
 import type { Market } from "./Marketplace";
 import { Photo } from "./Photos";
@@ -13,7 +13,8 @@ import {
 } from "hold-and-sold-off-chain";
 import { ShowInSold } from "./ShowInSold";
 import { RelistItem, type RelistDraft } from "./Relist";
-import { rememberListing } from "./listingPreview";
+import { rememberListing, rememberPublicItem, rememberSigningTime } from "./listingPreview";
+import { listingsPath, OfferShare } from "./OfferShare";
 import { readReservationLayout, useReservationLayout } from "./reservationLayout";
 import { WalletReservations } from "./WalletReservations";
 import { Alert, Facts, PaymentAddresses, Row, Share, Skeleton, Switch, SwitchHint, type WalletContext } from "./ui";
@@ -40,9 +41,11 @@ function Terms({ principal, commission, duration }: { principal: bigint; commiss
   </Facts>;
 }
 
-export function Publish({ context, market, relist }: { context: WalletContext; market: Market; relist?: RelistDraft }) {
+export function Publish({ context, market, relist, template }: {
+  context: WalletContext; market: Market; relist?: RelistDraft; template?: SignedOffer;
+}) {
   const source = relist?.result;
-  const previous = source?.offer;
+  const previous = source?.offer ?? template;
   const minutes = (previous?.terms.reserveDurationMs ?? 0) / 60_000;
   const { snapshot, error: catalogError, retry } = market;
   const checkingProfile = context.restoring || Boolean(context.wallet && !snapshot && !catalogError);
@@ -57,14 +60,16 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
   useEffect(() => () => reader.current?.abort(), []);
   const publicOffer = Boolean(profile?.showListings && consent === profile.sellerAddress);
   const [title, setTitle] = useState(previous?.terms.title ?? "");
-  const [price, setPrice] = useState(source ? tada(source.principalLovelace).split(" ")[0].replaceAll(",", "") : "");
-  const [duration, setDuration] = useState(relist ? minutes : 15);
+  const originalPrice = source?.principalLovelace ?? template?.terms.principalLovelace;
+  const [price, setPrice] = useState(originalPrice ? tada(originalPrice).split(" ")[0].replaceAll(",", "") : "");
+  const [duration, setDuration] = useState(relist || template ? minutes : 15);
   const [photo, setPhoto] = useState<OfferImage | undefined>(previous?.image);
   const detail = presentation ?? relist?.photo ?? photo;
   const [reviewing, setReviewing] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [working, setWorking] = useState("");
   const [link, setLink] = useState("");
+  const [sharing, setSharing] = useState<"published" | "signed">();
   const showResult = Boolean(link) && uploading !== "publish";
   const windowLength = useListingWindow(publicOffer);
   const [signed, setSigned] = useState<SignedOffer>();
@@ -90,6 +95,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
   useEffect(() => { void refreshTerms(); }, [refreshTerms]);
   useEffect(() => {
     setLink("");
+    setSharing(undefined);
     setConsent("");
     setUploaded(false);
     return () => {
@@ -100,13 +106,14 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
 
   function editDraft() {
     setReviewing(false);
+    setSharing(undefined);
     if (link) setConsent("");
     setLink("");
     setUploaded(false);
     setError("");
   }
 
-  async function sendPhoto(wallet: ConnectedWallet, fragment: string) {
+  async function sendPhoto(wallet: ConnectedWallet, fragment: string, offer: SignedOffer) {
     if (!detail || upload.current || uploaded || relist?.signal.aborted) return;
     const request = new AbortController();
     upload.current = request;
@@ -120,14 +127,9 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
       const save = publicOffer ? publishListing : saveUnlistedPhoto;
       await save(wallet, fragment, detail, request.signal, source?.previousOfferId, source?.fragment);
       request.signal.throwIfAborted();
+      if (publicOffer) rememberPublicItem(wallet, offer.offerId);
       setUploaded(true);
-      context.notify(publicOffer && profile ? {
-        title: "Marketplace", message: "Listing published.",
-        action: { label: "View storefront", href: "/@" + profile.username },
-      } : {
-        title: "Unlisted offer", message: "Photo uploaded. Anyone with this unlisted link can view and forward it.",
-        action: { label: "Open listing", href: shareUrl(fragment, "/offer") },
-      });
+      setSharing("published");
     } catch (failure) {
       if (relist?.signal.aborted || context.walletError(failure)) return;
       const status = publicOffer ? "Public listing not confirmed." : "Photo upload not confirmed.";
@@ -181,12 +183,17 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
         throw new ProtocolError("invalid_offer", "The price must exceed the fee of " + tada(effectiveTerms.feeLovelace) + ".");
       }
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const createdAt = await chainTime();
       const payload: OfferTerms = {
         ...effectiveTerms, network, title: headline, nonce, sellerAddress: wallet.address, principalLovelace,
-        expiresAtMs: listingExpiry(await chainTime(), publicOffer, windowLength.minutes),
+        expiresAtMs: listingExpiry(createdAt, publicOffer, windowLength.minutes),
         reserveDurationMs: duration * 60_000,
         settingsPolicyId: __PREPROD_SETTINGS__.policyId, imageSha256: imageHash(photo),
       };
+      if (template && (template.terms.sellerAddress !== wallet.address ||
+        await (await chain()).queryOfferStatus(template) !== "expired")) {
+        throw new Error("Check the original listing. Only the seller can replace an expired offer.");
+      }
       await relist?.recheck();
       relist?.signal.throwIfAborted();
       setWorking("Signature requested. Review the terms in your wallet.");
@@ -205,7 +212,8 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
       setLink(shareUrl(fragment, "/offer"));
       relist?.remember(fragment);
       rememberListing(signed, wallet, fragment);
-      if (publicOffer) await sendPhoto(wallet, fragment);
+      rememberSigningTime(wallet, signed.offerId, createdAt);
+      if (publicOffer) await sendPhoto(wallet, fragment, signed);
     } catch (failure) {
       if (relist?.signal.aborted || context.walletError(failure)) return;
       setError(humanError(failure, "Could not publish the listing. Check the photo, wallet and provider, then try again."));
@@ -233,7 +241,10 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
     {relist ? <p className="muted">{previous
       ? "Review the signed item details and current fee. Your previous receipt stays unchanged."
       : "We recovered the price from the refund. Add a title and photo, then choose a new reservation period."}</p>
-      : <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />}
+      : <div className="sell-intro">
+        <Heading title="List an item" subtitle="Create a signed link for a buyer, or publish the offer on your public profile." />
+        <a className="button secondary" href={listingsPath}><ListFilter />My listings</a>
+      </div>}
     <div className="columns">
       <ValidatedForm className="panel form" submit={publish}>
         <h2>{showResult && relist ? "New offer signed" : reviewing ? "Review new offer" : "Listing details"}</h2>
@@ -331,7 +342,7 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
           {!uploaded && (presentation || relist?.photo || publicOffer) && <div className="photo-action">
             <p>{publicOffer ? "Check your storefront before retrying publication." : "The link already works with its thumbnail. Add the optimized photo without listing it in search."}</p>
             <button className="secondary" type="button" disabled={processing || Boolean(working)} onClick={()=>{
-              if (context.wallet) void sendPhoto(context.wallet, new URL(link).hash);
+              if (context.wallet && signed) void sendPhoto(context.wallet, new URL(link).hash, signed);
             }}>{publicOffer ? "Sign and retry publication" : "Sign and upload photo"}</button>
           </div>}
           {publicLink ? <>
@@ -341,7 +352,12 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
               <Share id="portable-offer" label="Signed offer link" value={link} />
             </details>
           </> : <Share id={relist ? "new-offer" : undefined} label="Signed offer link" value={link} />}
-          <a className="text-link" href={publicLink || link}>Open listing</a>
+          <div className="buttons">
+            <button type="button" className="secondary" disabled={Boolean(working)} onClick={() => setSharing("signed")}>
+              <ShareIcon />Share link
+            </button>
+            <a className="text-link" href={publicLink || link}>Open listing</a>
+          </div>
         </>}
       </ValidatedForm>
       <aside className="panel summary">
@@ -356,6 +372,11 @@ export function Publish({ context, market, relist }: { context: WalletContext; m
         </div>
       </aside>
     </div>
+    {sharing && showResult && signed && signed.terms.sellerAddress === context.wallet?.address &&
+      <OfferShare dismiss={() => setSharing(undefined)} fresh={sharing === "published"} item={{
+        offer: signed, fragment: new URL(link).hash, storefront: publicLink ? profile?.username : undefined,
+        status: sharing === "published" ? "available" : "unknown",
+      }} />}
   </>;
 }
 

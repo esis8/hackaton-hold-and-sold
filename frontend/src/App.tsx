@@ -1,8 +1,10 @@
-import { Clock3, FlaskConical, Plus, Store, UserRound, Wallet } from "lucide-react";
+import { Clock3, FlaskConical, ListFilter, Plus, Store, Wallet } from "lucide-react";
 import { WalletDialog } from "./WalletDialog";
 import { Avatar, Marketplace, useMarket } from "./Marketplace";
 import { PhotoScope } from "./Photos";
 import { Profile } from "./Profile";
+import { MyListings } from "./MyListings";
+import { listingsPath } from "./OfferShare";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReservationQuery, SignedOffer } from "hold-and-sold-off-chain";
 import { fixtureConfirmation, fixtureQuote, fixtureSend } from "./fixture";
@@ -264,9 +266,10 @@ export function App() {
   const busy = Boolean(stage || pending || quote || restoring);
 
   const storefront = path.startsWith("/@") ? path.slice(2).toLowerCase() : undefined;
-  const selling = path === "/sell" || simulated;
+  const listings = !simulated && path === "/sell" && new URLSearchParams(location.search).get("view") === "listings";
+  const selling = (path === "/sell" && !listings) || simulated;
   const profile = path === "/profile";
-  const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : selling ? "/sell" : profile ? "/profile" : "/";
+  const route = viewingOffer ? "/offer" : viewingReceipt ? "/reservation" : listings ? listingsPath : selling ? "/sell" : profile ? "/profile" : "/";
   const session = restoring ? savedWallet() : undefined;
   const market = useMarket(!simulated && (route === "/" || viewingOffer || Boolean(wallet)), route === "/", publicId);
   const matches = publicId ? market.snapshot?.listings.filter(item => item.offer.offerId.startsWith(publicId)) : undefined;
@@ -275,10 +278,10 @@ export function App() {
   const links = [
     { href: "/", title: "Marketplace", short: "Market", Icon: Store },
     { href: "/sell", title: simulated ? "Examples" : "List an item", short: "Sell", Icon: Plus },
+    { href: listingsPath, title: "My listings", short: "Listings", Icon: ListFilter },
     { href: "/reservation", title: simulated || (!wallet && !session) ? "Verify reservation" : "Purchases & sales", short: "History", Icon: Clock3 },
-    { href: "/profile", title: "Your profile", short: "Profile", Icon: UserRound },
   ].filter(link=>!simulated || link.href==="/sell" || link.href==="/reservation");
-  const mobileTitle = viewingOffer ? "Offer" : viewingReceipt ? "History" : storefront !== undefined ? "@" + storefront :
+  const mobileTitle = viewingOffer ? "Offer" : viewingReceipt ? "History" : profile ? "Your profile" : storefront !== undefined ? "@" + storefront :
     links.find(link=>link.href===route)?.title;
   return <PhotoScope account={wallet?.address}>
     <a className="sr skip" href="#main-content" onClick={event => {
@@ -292,8 +295,12 @@ export function App() {
           <span>{mobileTitle}</span>
         </a>
         <nav className="segmented" aria-label="Main navigation">
-          {links.filter(link=>link.href!=="/profile").map(link =>
-            <a key={link.href} href={link.href} aria-current={route === link.href || (viewingOffer && link.href === "/") ? "page" : undefined}>{link.title}</a>)}
+          {links.map(link =>
+            <a key={link.href} href={link.href} aria-label={link.title}
+              aria-current={route === link.href || (viewingOffer && link.href === "/") ? "page" : undefined}>
+              <span className="nav-full">{link.title}</span>
+              <span className="nav-short">{simulated || link.href === listingsPath ? link.title : link.short}</span>
+            </a>)}
         </nav>
         <div className={wallet || session ? "top-actions connected" : "top-actions"}>
           <span className={simulated ? "network demo" : "network"}><FlaskConical />{simulated ? "Simulation" : "Preprod"}</span>
@@ -350,6 +357,7 @@ export function App() {
         : viewingOffer ? <OfferView key={linkVersion} fragment={fragment} market={market} walletError={walletError} wallet={wallet} openWallet={openWallet} disabled={busy} reserve={(offer) => void prepare("reserve", { offer })} />
         : viewingReceipt ? <ReceiptView key={linkVersion} context={shared} market={market} restoring={Boolean(session)} disabled={busy}
           close={(action, reservation) => void prepare(action, { reservation })} />
+        : listings ? <MyListings key={wallet?.address} context={shared} market={market} />
         : selling ? <Publish context={shared} market={market} />
         : profile ? <Profile context={shared} market={market} />
         : <Marketplace key={linkVersion} market={market} own={own} username={storefront} restoring={Boolean(session)} />}

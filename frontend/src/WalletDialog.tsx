@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ExternalLink, LoaderCircle, LogOut, X } from "lucide-react";
+import { ExternalLink, LoaderCircle, LogOut, UserRound, X } from "lucide-react";
 import { CopyButton } from "./Icons";
 import { checkWalletFunds } from "./preprod";
 import { tada } from "./links";
@@ -110,6 +110,7 @@ export function WalletDialog({ actions, wallet, selectedPreprod, walletError, ch
         <span className="wallet-icon">{extension.name[0].toUpperCase()}</span>
         {extension.name}<small>{wallet?.id===key ? "Connected" : "Installed"}</small>
       </button>)}</div>
+    {wallet && <a className="button secondary wallet-profile" href="/profile"><UserRound />Your profile</a>}
     {wallet && <button className="disconnect" type="button" disabled={busy} onClick={disconnect}><LogOut />Disconnect</button>}
     <small className="center">We never ask for your recovery phrase. After disconnecting, you’ll stay disconnected until you connect again.</small>
     </div>

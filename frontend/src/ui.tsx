@@ -110,23 +110,35 @@ export function NoticeDialog({ notice, dismiss, children }: {
   </Modal>;
 }
 
+export function useLinkCopy(value: string) {
+  const [result, setResult] = useState<{ value: string; copied: boolean }>();
+  const input = useRef<HTMLInputElement>(null);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setResult({ value, copied: true });
+    } catch {
+      setResult({ value, copied: false });
+    }
+  }
+  const copied = result?.value === value ? result.copied : undefined;
+  useLayoutEffect(() => {
+    if (copied === false) {
+      input.current?.focus();
+      input.current?.select();
+    }
+  }, [copied, result]);
+  const message = copied === undefined ? "" : copied ? "Link copied." : "Use your browser’s copy command.";
+  return { input, copy, copied, message };
+}
+
 export function Share({ label, value, id = "share-link" }: { label: string; value: string; id?: string }) {
-  const control = useRef<HTMLInputElement>(null);
-  const [message, setMessage] = useState("");
+  const { input, copy, message } = useLinkCopy(value);
   return <div className="share">
     <label htmlFor={id}>{label}</label>
     <div className="inline-control">
-      <input ref={control} id={id} value={value} readOnly onFocus={(event) => event.currentTarget.select()} />
-      <button type="button" className="secondary" onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setMessage("Link copied.");
-        } catch {
-          control.current?.focus();
-          control.current?.select();
-          setMessage("Use your browser’s copy command.");
-        }
-      }}>Copy link</button>
+      <input ref={input} id={id} value={value} readOnly onFocus={(event) => event.currentTarget.select()} />
+      <button type="button" className="secondary" onClick={copy}>Copy link</button>
     </div>
     {message && <small role="status">{message}</small>}
   </div>;

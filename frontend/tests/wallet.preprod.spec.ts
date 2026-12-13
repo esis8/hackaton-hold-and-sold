@@ -1060,9 +1060,10 @@ test("relist a signed item only after expiry and retry publishing the same new o
   const fresh = new URL(await dialog.getByLabel("Signed offer link").inputValue()).hash;
   expect(fresh).not.toBe(old);
   await dialog.getByRole("button", { name: "Sign and retry publication" }).click();
-  await expect(notice.getByText("Listing published.")).toBeVisible();
+  const published = page.getByRole("dialog", { name: "Your offer link is ready" });
+  await expect(published.getByText("Camera with case")).toBeVisible();
   expect(writes).toEqual([fresh, fresh]);
-  await notice.getByRole("button", { name: "Close" }).click();
+  await published.getByRole("button", { name: "Close" }).click();
   await expect(dialog.getByLabel("Public offer link")).toHaveValue(/\/o\/[a-f0-9]{32}$/);
   expect(reads).toBe(2);
   expect(await signatureRequests(page)).toBe(3);
@@ -1375,8 +1376,8 @@ async function listingScenario(page: Page, options: WalletOptions = {}) {
     await expect(page.getByRole("button", { name: "Change item photo" })).toBeEnabled();
     await page.getByRole("switch").check();
     await page.getByRole("button", { name: "Sign and publish listing" }).click();
-    const notice = page.getByRole("dialog", { name: "Marketplace" });
-    await expect(notice.getByText("Listing published.")).toBeVisible();
+    const notice = page.getByRole("dialog", { name: "Your offer link is ready" });
+    await expect(notice.getByText("Ceramic bowl")).toBeVisible();
     await notice.getByRole("button", { name: "Close" }).click();
     const [id, row] = [...records][0];
     await expect(page.getByLabel("Public offer link")).toHaveValue(new RegExp("/o/" + id.slice(0, 32) + "$"));
@@ -1797,4 +1798,141 @@ test("the second public signature preserves the form and permits canceling the u
   } finally {
     release();
   }
+});
+
+test("my listings separates disconnected, empty and unavailable states", async ({ page }) => {
+  await injectWallet(page);
+  let outage = false;
+  await page.route("**/api/marketplace*", route => outage
+    ? route.fulfill({ status: 503, json: { message: "Try later." } })
+    : route.fulfill({ json: { profiles: [], listings: [] } }));
+  await page.goto("/sell?view=listings");
+  const main = page.getByRole("main");
+  await expect(main.getByText("Connect your wallet to see your listings")).toBeVisible();
+  await expect(main.locator(".owner-card, .listing-filters")).toHaveCount(0);
+  await main.getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Test CIP-30 wallet" }).click();
+  await expect(main.getByText("You haven’t listed any items yet.")).toBeVisible();
+  await expect(main.getByRole("link", { name: "List an item" })).toHaveAttribute("href", "/sell");
+  outage = true;
+  await page.reload();
+  await expect(main.getByRole("alert")).toContainText("Marketplace unavailable");
+  await expect(main.getByText("You haven’t listed any items yet.")).toHaveCount(0);
+  outage = false;
+  await main.getByRole("button", { name: "Try again" }).click();
+  await expect(main.getByText("You haven’t listed any items yet.")).toBeVisible();
+  expect(await signatureRequests(page)).toBe(0);
+});
+
+test("published offers share the exact public URL and stay discoverable after reload", async ({ page }) => {
+  test.setTimeout(100_000);
+  const { state, records } = await listingScenario(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (url: string) => { document.body.dataset.copied = url; } } });
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (url: string) => { document.body.dataset.copied = url; } } });
+    Object.defineProperty(navigator, "share", { value: async ({ url }: { url: string }) => { document.body.dataset.shared = url; } });
+  });
+  await page.getByRole("switch").check();
+  await page.getByLabel("Title").fill("Vintage film camera");
+  await page.getByLabel("Price in tADA").fill("30");
+  await page.getByLabel("Item photo", { exact: true }).setInputFiles({ name: "photo.webp", mimeType: "image/webp", buffer: thumbnail });
+  await expect(page.getByRole("button", { name: "Change item photo" })).toBeEnabled();
+  await page.getByRole("button", { name: "Sign and publish listing" }).click();
+  const dialog = page.getByRole("dialog", { name: "Your offer link is ready" });
+  await expect(dialog).toBeVisible();
+  const [id] = records.keys();
+  const url = new URL("/o/" + id.slice(0, 32), page.url()).href;
+  await expect(dialog.getByLabel("Offer link")).toHaveValue(url);
+  await expect(dialog.getByRole("link", { name: "View on storefront" })).toHaveAttribute("href", "/@shop.test");
+  await expect(dialog.getByRole("link", { name: "List another item" })).toHaveAttribute("href", "/sell");
+  for (const [name, param] of [["WhatsApp", "text"], ["Telegram", "url"], ["Email", "body"]]) {
+    const href = await dialog.getByRole("link", { name }).getAttribute("href");
+    expect(new URL(href!).searchParams.get(param)).toBe(url);
+  }
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  }
+  await dialog.getByRole("button", { name: "Copy link" }).click();
+  await expect(dialog.getByRole("button", { name: "Link copied" })).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", url);
+  await dialog.getByRole("button", { name: "More…" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-shared", url);
+  await page.keyboard.press("Escape");
+  await page.getByRole("main").getByRole("link", { name: "My listings" }).click();
+  const card = page.locator("li.owner-card");
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Vintage film camera");
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); });
+  await page.reload();
+  await page.getByRole("main").getByRole("button", { name: "Connect wallet" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Test CIP-30 wallet" }).click();
+  await expect(card).toHaveCount(1);
+  await card.getByRole("button", { name: "Copy link" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", url);
+  await card.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(page.getByRole("dialog").getByLabel("Offer link")).toHaveValue(url);
+  await changeAccount(page);
+  await expect(page.locator(".offer-share, .owner-card")).toHaveCount(0);
+  await expect(page.getByText("Vintage film camera")).toHaveCount(0);
+  expect(state.uploads).toBe(1);
+  expect(state.photos).toBe(0);
+  expect(await signatureRequests(page)).toBe(0);
+});
+
+test("my listings verifies saved Unlisted links and preserves the signed fragment without public consent", async ({ page }) => {
+  const { state } = await listingScenario(page);
+  await completeDraft(page);
+  const link = await page.getByLabel("Signed offer link").inputValue();
+  await page.route("**/api/cardano/preprod/addresses/*/transactions?*", route => route.fulfill({ json: [] }));
+  await page.route("**/api/cardano/preprod/addresses/*/utxos?*", route => route.fulfill({ json: [] }));
+  await page.goto("/sell?view=listings");
+  const card = page.locator("li.owner-card");
+  await expect(card).toContainText("Film camera");
+  await expect(card.getByLabel("Offer link")).toHaveValue(link);
+  await expect(card.getByRole("link", { name: "Film camera" })).toHaveAttribute("href", link);
+  await expect(card.locator(".listing-visibility")).toContainText("Unlisted");
+  await card.getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Offer link")).toHaveValue(link);
+  await expect(dialog.getByRole("link", { name: "View on storefront" })).toHaveCount(0);
+  const target = await dialog.getByRole("link", { name: "WhatsApp" }).getAttribute("href");
+  expect(new URL(target!).searchParams.get("text")).toBe(link);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await dialog.getByRole("button", { name: "Copy link" }).click();
+  await expect(dialog.getByLabel("Offer link")).toBeFocused();
+  await expect(dialog.getByRole("status")).toContainText("copy command");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    for (const key of Object.keys(sessionStorage)) {
+      if (sessionStorage.getItem(key)?.startsWith("#hs1=")) sessionStorage.setItem(key, "#hs1=invalid");
+    }
+  });
+  await page.reload();
+  await expect(page.getByText("You haven’t listed any items yet.")).toBeVisible();
+  expect(state.uploads).toBe(0);
+  expect(await signatureRequests(page)).toBe(0);
+});
+test("my listings filters seller offers by status and never treats a sale as a fresh listing", async ({ page }) => {
+  const { publish, state } = await listingScenario(page);
+  const { row } = await publish();
+  row.status = "reserved";
+  await page.goto("/sell?view=listings");
+  const filters = page.getByRole("group", { name: "Listing status" });
+  const card = page.locator("li.owner-card");
+  await filters.getByRole("button", { name: "Reserved 1" }).click();
+  await expect(card.getByRole("button", { name: "View reservation" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Copy link" })).toHaveCount(0);
+  await filters.getByRole("button", { name: "Available 0" }).click();
+  await expect(page.getByText("No listings match this filter.")).toBeVisible();
+  row.status = "sold";
+  await page.reload();
+  await filters.getByRole("button", { name: "Sold 1" }).click();
+  await expect(card.getByRole("button", { name: "View receipt" })).toBeVisible();
+  await expect(card).toContainText("you received 28.00 tADA");
+  await expect(card.getByRole("button", { name: "Sign a new link" })).toHaveCount(0);
+  expect(state.uploads).toBe(1);
+  expect(await signatureRequests(page)).toBe(0);
 });

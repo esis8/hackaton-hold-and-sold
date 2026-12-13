@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { SignedOffer } from "hold-and-sold-off-chain";
 import { imageSource } from "./photo";
+import { verifyOffer } from "./runtime";
 import { accountId, sellerLinkPrefix } from "./walletSession";
 import type { ConnectedWallet } from "./wallet";
 
@@ -43,4 +44,35 @@ export function rememberSellerLink(wallet: ConnectedWallet, id: string, fragment
 
 export function sellerLink(wallet: ConnectedWallet, id: string) {
   try { return sessionStorage.getItem(sellerLinkPrefix + key(id, wallet)) ?? undefined; } catch { return undefined; }
+}
+
+function timingKey(wallet: ConnectedWallet, offerId: string) {
+  return sellerLinkPrefix + "time/" + key(offerId, wallet);
+}
+
+export function rememberSigningTime(wallet: ConnectedWallet, offerId: string, time: number) {
+  try { sessionStorage.setItem(timingKey(wallet, offerId), String(time)); } catch { /* Optional display metadata. */ }
+}
+
+export function rememberPublicItem(wallet: ConnectedWallet, offerId: string) {
+  try { sessionStorage.setItem(sellerLinkPrefix + "public/" + key(offerId, wallet), "1"); } catch { /* Optional display metadata. */ }
+}
+
+// Only return signed offers stored under the active seller's own offer ID, never a relisting alias.
+export async function savedSellerOffers(wallet: ConnectedWallet, signal: AbortSignal) {
+  const offers: { offer: SignedOffer; fragment: string; signedAtMs?: number; previouslyPublic: boolean }[] = [];
+  const keys = Object.keys(sessionStorage).filter(name => name.startsWith(sellerLinkPrefix));
+  for (const name of keys) {
+    signal.throwIfAborted();
+    const fragment = sessionStorage.getItem(name);
+    if (!fragment?.startsWith("#hs1=")) continue;
+    const offer = await verifyOffer(fragment).catch(() => undefined);
+    if (offer?.terms.sellerAddress === wallet.address && name === sellerLinkPrefix + key(offer.offerId, wallet)) {
+      const time = Number(sessionStorage.getItem(timingKey(wallet, offer.offerId)));
+      const signedAtMs = Number.isSafeInteger(time) && time > 0 && time < offer.terms.expiresAtMs ? time : undefined;
+      const previouslyPublic = sessionStorage.getItem(sellerLinkPrefix + "public/" + key(offer.offerId, wallet)) === "1";
+      offers.push({ offer, fragment, signedAtMs, previouslyPublic });
+    }
+  }
+  return offers;
 }
